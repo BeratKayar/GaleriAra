@@ -163,7 +163,7 @@ fun ModelAndStatsScreen(
                             modifier = Modifier.weight(1f),
                             enabled = !state.indexing.isRunning
                         ) {
-                            Text("Nöral Yeniden İndeksle")
+                            Text("Kaldığı Yerden İndeksle")
                         }
                         OutlinedButton(onClick = onDeleteModel) {
                             Icon(Icons.Rounded.DeleteOutline, contentDescription = "Sil", modifier = Modifier.size(18.dp))

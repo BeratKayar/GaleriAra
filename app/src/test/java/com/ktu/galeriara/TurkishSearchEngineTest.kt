@@ -1,7 +1,7 @@
 package com.ktu.galeriara
 
 import com.ktu.galeriara.data.db.FloatVectorCodec
-import com.ktu.galeriara.data.db.PhotoIndexEntity
+import com.ktu.galeriara.data.db.PhotoHeader
 import com.ktu.galeriara.nlp.TurkishTextProcessor
 import com.ktu.galeriara.search.SearchEngineMode
 import com.ktu.galeriara.search.TurkishSearchEngine
@@ -11,17 +11,17 @@ import org.junit.Test
 
 class TurkishSearchEngineTest {
 
-    private fun samplePhoto(
+    private fun sampleHeader(
         id: String,
         name: String,
         album: String,
         colors: String,
         scenes: String,
         timeSeason: String,
-        neuralVec: FloatArray? = null
-    ): PhotoIndexEntity {
+        indexedWithNeural: Boolean = false
+    ): PhotoHeader {
         val searchable = TurkishTextProcessor.buildSearchableDocument(name, album, colors, scenes, timeSeason)
-        return PhotoIndexEntity(
+        return PhotoHeader(
             id = id,
             contentUri = "file:///demo/$name",
             displayName = name,
@@ -34,10 +34,8 @@ class TurkishSearchEngineTest {
             sceneTagsTr = scenes,
             timeAndSeasonTr = timeSeason,
             searchableText = searchable,
-            visualSignature = FloatVectorCodec.encode(FloatArray(32) { 0.1f }),
-            neuralEmbedding = neuralVec?.let { FloatVectorCodec.encode(FloatVectorCodec.l2Normalize(it)) },
-            indexedWithNeural = neuralVec != null,
-            indexedAtMillis = 1_750_000_000_000L,
+            indexedWithNeural = indexedWithNeural,
+            indexedAtMillis = 1_750_000_000L,
             isDemo = true
         )
     }
@@ -55,7 +53,7 @@ class TurkishSearchEngineTest {
     @Test
     fun `preindexed turkish search ranks sunset photo first even without turkish diacritics`() {
         val photos = listOf(
-            samplePhoto(
+            sampleHeader(
                 id = "1",
                 name = "sahilde_gun_batimi.jpg",
                 album = "Yaz Tatili",
@@ -63,7 +61,7 @@ class TurkishSearchEngineTest {
                 scenes = "gün batımı, günbatımı, akşam, sahil, deniz",
                 timeSeason = "2026, temmuz, yaz, akşam"
             ),
-            samplePhoto(
+            sampleHeader(
                 id = "2",
                 name = "karli_kis_dagi.jpg",
                 album = "Kış Tatili",
@@ -71,7 +69,7 @@ class TurkishSearchEngineTest {
                 scenes = "kar, karlı, kış, dağ, soğuk",
                 timeSeason = "2026, ocak, kış, öğle"
             ),
-            samplePhoto(
+            sampleHeader(
                 id = "3",
                 name = "masada_sicak_kahve.jpg",
                 album = "Kafe",
@@ -94,34 +92,49 @@ class TurkishSearchEngineTest {
     }
 
     @Test
-    fun `hybrid neural mode uses cosine similarity over precomputed embeddings`() {
+    fun `pure neural siglip2 mode ignores non-neural photos and ranks semantic vector first`() {
         val photos = listOf(
-            samplePhoto(
+            sampleHeader(
                 id = "cat",
                 name = "IMG_001.jpg",
                 album = "Kamera",
                 colors = "gri, beyaz",
                 scenes = "gündüz",
                 timeSeason = "2026, mayıs, ilkbahar, öğle",
-                neuralVec = floatArrayOf(1f, 0f, 0f, 0f)
+                indexedWithNeural = true
             ),
-            samplePhoto(
+            sampleHeader(
                 id = "car",
                 name = "IMG_002.jpg",
                 album = "Kamera",
                 colors = "gri, beyaz",
                 scenes = "gündüz",
                 timeSeason = "2026, mayıs, ilkbahar, öğle",
-                neuralVec = floatArrayOf(0f, 1f, 0f, 0f)
+                indexedWithNeural = true
+            ),
+            sampleHeader(
+                id = "unindexed_noise",
+                name = "kedi_sari.jpg",
+                album = "WhatsApp",
+                colors = "sarı",
+                scenes = "kedi",
+                timeSeason = "2026, mayıs, ilkbahar, öğle",
+                indexedWithNeural = false
             )
+        )
+
+        val vectors = mapOf(
+            "cat" to FloatVectorCodec.l2Normalize(floatArrayOf(1f, 0f, 0f, 0f)),
+            "car" to FloatVectorCodec.l2Normalize(floatArrayOf(0f, 1f, 0f, 0f))
         )
 
         val engine = TurkishSearchEngine(
             textEmbedder = { _ -> FloatVectorCodec.l2Normalize(floatArrayOf(0.98f, 0.05f, 0f, 0f)) }
         )
-        val res = engine.search("uyuyan sevimli kedi", photos)
-        assertEquals(SearchEngineMode.HYBRID_SIGLIP2, res.engineMode)
+        val res = engine.search("uyuyan sevimli kedi", photos, vectors)
+        assertEquals(SearchEngineMode.SIGLIP2_NEURAL, res.engineMode)
+        assertEquals(1, res.results.size)
         assertEquals("cat", res.results.first().photo.id)
-        assertTrue(res.results.first().scorePercent > 70)
+        assertTrue(res.results.first().scorePercent >= 70)
     }
 }

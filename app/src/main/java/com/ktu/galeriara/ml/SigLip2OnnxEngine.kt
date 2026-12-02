@@ -13,10 +13,9 @@ import java.nio.LongBuffer
 /**
  * Cihaz içi SigLIP 2 (Türkçe dahil çok dilli) ONNX Runtime çıkarım motoru.
  *
- * - Görsel kodlayıcı (`vision_model_int8.onnx`): Yalnızca ön-indeksleme sırasında her fotoğraf
- *   için bir kez çalışır ve 768 boyutlu L2-normalize gömme vektörü üretir.
- * - Metin kodlayıcı (`text_model_int8.onnx`): Arama anında Türkçe istemi aynı 768 boyutlu
- *   vektör uzayına projekte eder; ML Kit gibi dinamik fotoğraf tarayıcılarına ihtiyaç duymaz.
+ * - Vision ve Text oturumlarını ayrı ayrı tembel (lazy) yükler: indeksleme sırasında 283 MB'lık
+ *   text modeli RAM'e boşuna yüklenmez; XNNPACK hızlandırması ve yeniden kullanılabilir tamponlarla
+ *   yüksek hızda ve düşük bellek baskısıyla çalışır.
  */
 class SigLip2OnnxEngine(context: Context) {
 
@@ -34,6 +33,10 @@ class SigLip2OnnxEngine(context: Context) {
     @Volatile
     private var tokenizer: SentencePieceTokenizer? = null
 
+    // İndeksleme sırasında her fotoğrafta yeniden tahsisat yapmamak için tekrar kullanılan tamponlar
+    private val pixelBuffer = IntArray(IMAGE_SIZE * IMAGE_SIZE)
+    private val floatInputBuffer = FloatArray(3 * IMAGE_SIZE * IMAGE_SIZE)
+
     val visionModelFile: File get() = File(modelDir, VISION_FILE_NAME)
     val textModelFile: File get() = File(modelDir, TEXT_FILE_NAME)
     val tokenizerFile: File get() = File(modelDir, TOKENIZER_FILE_NAME)
@@ -49,64 +52,88 @@ class SigLip2OnnxEngine(context: Context) {
         return modelDir.listFiles()?.sumOf { it.length() } ?: 0L
     }
 
-    @Synchronized
-    fun ensureLoaded(): Boolean {
-        if (visionSession != null && textSession != null && tokenizer != null) return true
-        if (!areFilesDownloaded()) return false
+    private fun buildSessionOptions(threads: Int): OrtSession.SessionOptions {
+        return OrtSession.SessionOptions().apply {
+            setIntraOpNumThreads(threads)
+            setInterOpNumThreads(1)
+            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            // ARM cihazlarda XNNPACK donanım hızlandırmasını dene; desteklenmezse güvenle CPU'ya düş
+            runCatching { addXnnpack(mapOf("intra_op_num_threads" to threads.toString())) }
+        }
+    }
 
+    @Synchronized
+    fun ensureVisionLoaded(): Boolean {
+        if (visionSession != null) return true
+        if (!areFilesDownloaded()) return false
         return try {
             val ortEnv = env ?: OrtEnvironment.getEnvironment().also { env = it }
-            val opts = OrtSession.SessionOptions().apply {
-                setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(2, 4))
-                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
-            }
-            if (tokenizer == null) {
-                tokenizer = SentencePieceTokenizer.loadFromFile(tokenizerFile)
-            }
-            if (visionSession == null) {
-                visionSession = ortEnv.createSession(visionModelFile.absolutePath, opts)
-            }
-            if (textSession == null) {
-                textSession = ortEnv.createSession(textModelFile.absolutePath, opts)
-            }
+            val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+            visionSession = ortEnv.createSession(
+                visionModelFile.absolutePath,
+                buildSessionOptions(threads)
+            )
             true
         } catch (_: Throwable) {
-            close()
+            runCatching { visionSession?.close() }
+            visionSession = null
             false
         }
     }
 
+    @Synchronized
+    fun ensureTextLoaded(): Boolean {
+        if (textSession != null && tokenizer != null) return true
+        if (!areFilesDownloaded()) return false
+        return try {
+            val ortEnv = env ?: OrtEnvironment.getEnvironment().also { env = it }
+            val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+            if (tokenizer == null) {
+                tokenizer = SentencePieceTokenizer.loadFromFile(tokenizerFile)
+            }
+            if (textSession == null) {
+                textSession = ortEnv.createSession(
+                    textModelFile.absolutePath,
+                    buildSessionOptions(threads)
+                )
+            }
+            true
+        } catch (_: Throwable) {
+            runCatching { textSession?.close() }
+            textSession = null
+            false
+        }
+    }
+
+    fun ensureLoaded(): Boolean = ensureVisionLoaded()
+
     /**
      * Fotoğrafı 224x224 RGB [-1, 1] tensörüne dönüştürür ve L2-normalize 768-dim vektör döndürür.
      */
+    @Synchronized
     fun encodeImage(bitmap: Bitmap): FloatArray? {
-        if (!ensureLoaded()) return null
+        if (!ensureVisionLoaded()) return null
         val ortEnv = env ?: return null
         val session = visionSession ?: return null
 
         val prepared = centerCropAndResize(bitmap, IMAGE_SIZE)
-        val pixels = IntArray(IMAGE_SIZE * IMAGE_SIZE)
-        prepared.getPixels(pixels, 0, IMAGE_SIZE, 0, 0, IMAGE_SIZE, IMAGE_SIZE)
+        prepared.getPixels(pixelBuffer, 0, IMAGE_SIZE, 0, 0, IMAGE_SIZE, IMAGE_SIZE)
         if (prepared !== bitmap) prepared.recycle()
 
-        // CHW formatı: [1, 3, 224, 224], normalize: (v/255 - 0.5) / 0.5
         val planeSize = IMAGE_SIZE * IMAGE_SIZE
-        val floatArray = FloatArray(3 * planeSize)
+        val invHalf = 1f / 127.5f
         for (i in 0 until planeSize) {
-            val px = pixels[i]
-            val r = ((px shr 16) and 0xFF) / 127.5f - 1.0f
-            val g = ((px shr 8) and 0xFF) / 127.5f - 1.0f
-            val b = (px and 0xFF) / 127.5f - 1.0f
-            floatArray[i] = r
-            floatArray[planeSize + i] = g
-            floatArray[2 * planeSize + i] = b
+            val px = pixelBuffer[i]
+            floatInputBuffer[i] = ((px shr 16) and 0xFF) * invHalf - 1.0f
+            floatInputBuffer[planeSize + i] = ((px shr 8) and 0xFF) * invHalf - 1.0f
+            floatInputBuffer[2 * planeSize + i] = (px and 0xFF) * invHalf - 1.0f
         }
 
         val inputName = session.inputNames.firstOrNull { it.contains("pixel") }
             ?: session.inputNames.first()
 
         val shape = longArrayOf(1L, 3L, IMAGE_SIZE.toLong(), IMAGE_SIZE.toLong())
-        OnnxTensor.createTensor(ortEnv, FloatBuffer.wrap(floatArray), shape).use { inputTensor ->
+        OnnxTensor.createTensor(ortEnv, FloatBuffer.wrap(floatInputBuffer), shape).use { inputTensor ->
             session.run(mapOf(inputName to inputTensor)).use { result ->
                 val rawEmbedding = extractEmbedding(result) ?: return null
                 return FloatVectorCodec.l2Normalize(rawEmbedding)
@@ -117,8 +144,9 @@ class SigLip2OnnxEngine(context: Context) {
     /**
      * Türkçe doğal dil istemini ortak 768-dim gömme uzayına dönüştürür.
      */
+    @Synchronized
     fun encodeText(turkishPrompt: String): FloatArray? {
-        if (!ensureLoaded()) return null
+        if (!ensureTextLoaded()) return null
         val ortEnv = env ?: return null
         val session = textSession ?: return null
         val tok = tokenizer ?: return null
@@ -132,7 +160,6 @@ class SigLip2OnnxEngine(context: Context) {
             val inputs = HashMap<String, OnnxTensor>()
             inputs[inputName] = inputTensor
 
-            // Bazı ONNX dışa aktarımları attention_mask bekleyebilir
             val maskName = session.inputNames.firstOrNull { it.contains("attention_mask") }
             var maskTensor: OnnxTensor? = null
             if (maskName != null) {
@@ -152,9 +179,7 @@ class SigLip2OnnxEngine(context: Context) {
         }
     }
 
-    @Suppress("UNCHECKED_CAST")
     private fun extractEmbedding(result: OrtSession.Result): FloatArray? {
-        // Öncelik: pooler_output / image_embeds / text_embeds
         val preferred = listOf("pooler_output", "image_embeds", "text_embeds")
         for (name in preferred) {
             val opt = result.get(name)
@@ -163,7 +188,6 @@ class SigLip2OnnxEngine(context: Context) {
                 if (extracted != null) return extracted
             }
         }
-        // Fallback: en son 2D çıktı [1, D]
         for (i in result.size() - 1 downTo 0) {
             val extracted = flattenTo1D(result[i].value)
             if (extracted != null && extracted.size >= 128) return extracted
@@ -187,10 +211,13 @@ class SigLip2OnnxEngine(context: Context) {
     }
 
     private fun centerCropAndResize(src: Bitmap, targetSize: Int): Bitmap {
-        val side = minOf(src.width, src.height)
-        val x = (src.width - side) / 2
-        val y = (src.height - side) / 2
-        val cropped = Bitmap.createBitmap(src, x, y, side, side)
+        val w = src.width
+        val h = src.height
+        if (w == targetSize && h == targetSize) return src
+        val side = minOf(w, h)
+        val x = (w - side) / 2
+        val y = (h - side) / 2
+        val cropped = if (w == h) src else Bitmap.createBitmap(src, x, y, side, side)
         if (side == targetSize) return cropped
         val scaled = Bitmap.createScaledBitmap(cropped, targetSize, targetSize, true)
         if (cropped !== src) cropped.recycle()

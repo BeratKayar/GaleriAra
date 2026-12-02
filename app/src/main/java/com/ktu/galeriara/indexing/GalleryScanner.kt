@@ -7,7 +7,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
-import androidx.exifinterface.media.ExifInterface
+import android.util.Size
 import java.io.File
 import java.util.Calendar
 import java.util.Locale
@@ -24,14 +24,23 @@ data class GalleryPhotoCandidate(
     val isDemo: Boolean = false
 )
 
+data class GalleryAlbumInfo(
+    val name: String,
+    val count: Int
+)
+
 /**
  * Android MediaStore üzerinden cihaz galerisindeki fotoğrafları tarar,
- * güvenli örneklemeyle (inSampleSize) Bitmap yükler ve EXIF/zaman bilgisini Türkçe
- * ay, mevsim ve gün dilimi etiketlerine çevirir.
+ * Android Q+ hazır donanım küçük resim (loadThumbnail) yoluyla yüksek hızda Bitmap okur
+ * ve tarih/saat bilgisini Türkçe ay, mevsim ve gün dilimi etiketlerine çevirir.
  */
 object GalleryScanner {
 
-    fun scanDeviceGallery(context: Context): List<GalleryPhotoCandidate> {
+    fun scanDeviceGallery(
+        context: Context,
+        albumFilter: String? = null,
+        maxCount: Int? = null
+    ): List<GalleryPhotoCandidate> {
         val result = ArrayList<GalleryPhotoCandidate>()
         val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
@@ -49,10 +58,20 @@ object GalleryScanner {
             MediaStore.Images.Media.HEIGHT
         )
 
+        val selection = if (!albumFilter.isNullOrBlank()) {
+            "${MediaStore.Images.Media.BUCKET_DISPLAY_NAME} = ?"
+        } else null
+        val selectionArgs = if (!albumFilter.isNullOrBlank()) arrayOf(albumFilter) else null
         val sortOrder = "${MediaStore.Images.Media.DATE_MODIFIED} DESC"
 
         runCatching {
-            context.contentResolver.query(collection, projection, null, null, sortOrder)?.use { cursor ->
+            context.contentResolver.query(
+                collection,
+                projection,
+                selection,
+                selectionArgs,
+                sortOrder
+            )?.use { cursor ->
                 val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
                 val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
                 val bucketCol = cursor.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
@@ -85,13 +104,71 @@ object GalleryScanner {
                             isDemo = false
                         )
                     )
+                    if (maxCount != null && maxCount > 0 && result.size >= maxCount) {
+                        break
+                    }
                 }
             }
         }
         return result
     }
 
-    fun loadDownsampledBitmap(context: Context, uri: Uri, targetMaxSide: Int = 384): Bitmap? {
+    /**
+     * Cihaz galerisindeki albümleri (Camera, WhatsApp Images, Screenshots vb.) adetleriyle listeler.
+     */
+    fun scanAlbums(context: Context): List<GalleryAlbumInfo> {
+        val counts = HashMap<String, Int>()
+        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+        } else {
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        }
+        val projection = arrayOf(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+        runCatching {
+            context.contentResolver.query(collection, projection, null, null, null)?.use { cursor ->
+                val bucketCol = cursor.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+                if (bucketCol >= 0) {
+                    while (cursor.moveToNext()) {
+                        val name = cursor.getString(bucketCol)?.takeIf { it.isNotBlank() } ?: "Galeri"
+                        counts[name] = (counts[name] ?: 0) + 1
+                    }
+                }
+            }
+        }
+        return counts.entries
+            .map { GalleryAlbumInfo(it.key, it.value) }
+            .sortedByDescending { it.count }
+    }
+
+    /**
+     * Android 10+ (Q) cihazlarda doğrudan hızlı küçük resim (256x256) yükler;
+     * dosya URI'lerinde veya başarısız olursa güvenli inSampleSize akışına düşer.
+     */
+    fun loadFastThumbnailBitmap(context: Context, uri: Uri, targetSide: Int = 256): Bitmap? {
+        if (uri.scheme != "file" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val thumb = runCatching {
+                context.contentResolver.loadThumbnail(uri, Size(targetSide, targetSide), null)
+            }.getOrNull()
+            if (thumb != null) {
+                return ensureSoftwareArgb(thumb)
+            }
+        }
+        return loadDownsampledBitmap(context, uri, targetSide)
+    }
+
+    private fun ensureSoftwareArgb(bitmap: Bitmap): Bitmap {
+        val needsCopy = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            bitmap.config == Bitmap.Config.HARDWARE || bitmap.config != Bitmap.Config.ARGB_8888
+        } else {
+            bitmap.config != Bitmap.Config.ARGB_8888
+        }
+        if (!needsCopy) return bitmap
+        val copy = bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        bitmap.recycle()
+        return copy
+    }
+
+    fun loadDownsampledBitmap(context: Context, uri: Uri, targetMaxSide: Int = 256): Bitmap? {
         return runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             openStream(context, uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
@@ -109,17 +186,6 @@ object GalleryScanner {
             }
             openStream(context, uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
         }.getOrNull()
-    }
-
-    fun extractExifCameraHint(context: Context, uri: Uri): String {
-        return runCatching {
-            openStream(context, uri)?.use { input ->
-                val exif = ExifInterface(input)
-                val model = exif.getAttribute(ExifInterface.TAG_MODEL).orEmpty().trim()
-                val make = exif.getAttribute(ExifInterface.TAG_MAKE).orEmpty().trim()
-                listOf(make, model).filter { it.isNotEmpty() }.distinct().joinToString(" ")
-            }.orEmpty()
-        }.getOrDefault("")
     }
 
     private fun openStream(context: Context, uri: Uri) =

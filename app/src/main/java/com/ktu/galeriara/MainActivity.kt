@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -22,6 +23,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -45,17 +47,36 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             GaleriAraTheme {
-                GaleriAraRoot(viewModel = viewModel)
+                GaleriAraRoot(
+                    viewModel = viewModel,
+                    onKeepScreenOnChanged = { keepOn ->
+                        if (keepOn) {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        } else {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                    }
+                )
             }
         }
     }
 }
 
 @Composable
-private fun GaleriAraRoot(viewModel: MainViewModel) {
+private fun GaleriAraRoot(
+    viewModel: MainViewModel,
+    onKeepScreenOnChanged: (Boolean) -> Unit
+) {
     val context = LocalContext.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+
+    // İndeksleme veya model indirme sürerken ekranın kapanıp süreci dondurmasını önle
+    val keepAlive = state.indexing.isRunning || state.modelDownload.isDownloading
+    DisposableEffect(keepAlive) {
+        onKeepScreenOnChanged(keepAlive)
+        onDispose { onKeepScreenOnChanged(false) }
+    }
 
     val galleryPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         Manifest.permission.READ_MEDIA_IMAGES
@@ -122,6 +143,9 @@ private fun GaleriAraRoot(viewModel: MainViewModel) {
                     onQueryChange = viewModel::onQueryChanged,
                     onClearQuery = viewModel::clearQuery,
                     onRequestIndexGallery = { triggerGalleryIndex(force = false) },
+                    onStopIndexing = viewModel::stopIndexing,
+                    onSelectAlbum = viewModel::onSelectAlbum,
+                    onSelectLimit = viewModel::onSelectLimit,
                     onLoadDemoGallery = viewModel::loadAndIndexDemoGallery,
                     onSelectResult = viewModel::selectResult,
                     onDismissBanner = viewModel::dismissBanner
@@ -132,7 +156,7 @@ private fun GaleriAraRoot(viewModel: MainViewModel) {
                     onDownloadModel = viewModel::startNeuralModelDownload,
                     onCancelDownload = viewModel::cancelNeuralModelDownload,
                     onDeleteModel = viewModel::deleteNeuralModel,
-                    onForceReindex = { triggerGalleryIndex(force = true) },
+                    onForceReindex = { triggerGalleryIndex(force = false) },
                     onScheduleWorkManager = viewModel::scheduleBackgroundIndexing,
                     onLoadDemoGallery = viewModel::loadAndIndexDemoGallery,
                     onClearDemoGallery = viewModel::clearDemoGallery

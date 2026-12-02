@@ -30,14 +30,18 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.Memory
-import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -48,6 +52,10 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,6 +69,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 import com.ktu.galeriara.search.SearchResult
+import com.ktu.galeriara.ui.IndexLimitOption
 import com.ktu.galeriara.ui.MainUiState
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -68,15 +77,15 @@ import java.util.Locale
 
 private val SAMPLE_PROMPTS = listOf(
     "sahilde gün batımı",
-    "gece yıldızlı gökyüzü",
-    "yeşil orman ve dağlar",
-    "karlı kış dağı",
-    "kırmızı araba",
-    "masada sıcak kahve",
-    "mavi deniz tekne",
-    "mor lavanta çiçeği",
-    "siyah beyaz şehir",
-    "gece kamp ateşi"
+    "araba",
+    "kedi",
+    "ekran görüntüsü",
+    "masada kahve",
+    "yeşil doğa",
+    "gece şehir",
+    "karlı dağ",
+    "çiçek",
+    "belge veya not"
 )
 
 @Composable
@@ -85,10 +94,15 @@ fun SearchScreen(
     onQueryChange: (String) -> Unit,
     onClearQuery: () -> Unit,
     onRequestIndexGallery: () -> Unit,
+    onStopIndexing: () -> Unit,
+    onSelectAlbum: (String?) -> Unit,
+    onSelectLimit: (IndexLimitOption) -> Unit,
     onLoadDemoGallery: () -> Unit,
     onSelectResult: (SearchResult?) -> Unit,
     onDismissBanner: () -> Unit
 ) {
+    var showIndexOptions by rememberSaveable { mutableStateOf(false) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -96,7 +110,7 @@ fun SearchScreen(
     ) {
         Spacer(Modifier.height(10.dp))
 
-        // Üst başlık + aktif motor rozeti
+        // Üst başlık + İndeksleme ayarları & Başlat/Durdur
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -108,27 +122,113 @@ fun SearchScreen(
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold
                 )
+                val subtitle = if (state.neuralIndexedCount > 0) {
+                    "${state.neuralIndexedCount} SigLIP 2 nöral • ${state.allPhotosCount} toplam kayıt"
+                } else {
+                    "${state.allPhotosCount} ön-indekslenmiş fotoğraf"
+                }
                 Text(
-                    text = "${state.allPhotosCount} ön-indekslenmiş fotoğraf • ML Kit bağımsız",
+                    text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                IconButton(
-                    onClick = onRequestIndexGallery,
-                    enabled = !state.indexing.isRunning
-                ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                IconButton(onClick = { showIndexOptions = !showIndexOptions }) {
                     Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Galeriyi İndeksle"
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = "Albüm ve Adet Filtresi",
+                        tint = if (showIndexOptions) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                     )
+                }
+                if (state.indexing.isRunning) {
+                    IconButton(onClick = onStopIndexing) {
+                        Icon(
+                            imageVector = Icons.Rounded.Stop,
+                            contentDescription = "İndekslemeyi Durdur",
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    }
+                } else {
+                    IconButton(onClick = onRequestIndexGallery) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = "İndekslemeyi Başlat / Devam Et",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        // Açılır-kapanır Albüm ve Fotoğraf Limiti Seçici
+        AnimatedVisibility(visible = showIndexOptions) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                )
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "İndeksleme Kapsamı (Kaldığın yerden devam eder)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+
+                    // Limit çipleri
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        IndexLimitOption.entries.forEach { opt ->
+                            FilterChip(
+                                selected = state.selectedLimit == opt,
+                                onClick = { onSelectLimit(opt) },
+                                label = { Text(opt.label) }
+                            )
+                        }
+                    }
+
+                    // Albüm çipleri
+                    if (state.availableAlbums.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            item {
+                                FilterChip(
+                                    selected = state.selectedAlbum == null,
+                                    onClick = { onSelectAlbum(null) },
+                                    label = { Text("Tüm Albümler") }
+                                )
+                            }
+                            items(state.availableAlbums) { album ->
+                                FilterChip(
+                                    selected = state.selectedAlbum == album.name,
+                                    onClick = { onSelectAlbum(album.name) },
+                                    label = { Text("${album.name} (${album.count})") }
+                                )
+                            }
+                        }
+                    }
+
+                    Button(
+                        onClick = {
+                            showIndexOptions = false
+                            onRequestIndexGallery()
+                        },
+                        enabled = !state.indexing.isRunning,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        val scopeText = state.selectedAlbum ?: "Tüm Albümler"
+                        Text("İndeksle ($scopeText • ${state.selectedLimit.label})")
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
 
         // Türkçe doğal dil istem arama kutusu
         OutlinedTextField(
@@ -139,7 +239,7 @@ fun SearchScreen(
             shape = RoundedCornerShape(16.dp),
             placeholder = {
                 Text(
-                    text = "Türkçe istem yazın: örn. sahilde gün batımı...",
+                    text = "Türkçe istem yazın: örn. sahilde gün batımı, araba...",
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -177,7 +277,7 @@ fun SearchScreen(
 
         Spacer(Modifier.height(6.dp))
 
-        // Canlı indeksleme ilerleme göstergesi
+        // Canlı indeksleme ilerleme + Durdur butonu + tahmini süre
         AnimatedVisibility(visible = state.indexing.isRunning) {
             Card(
                 modifier = Modifier
@@ -190,18 +290,40 @@ fun SearchScreen(
                 Column(Modifier.padding(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "Ön-indeksleme sürüyor (${state.indexing.processed}/${state.indexing.total})",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = if (state.indexing.usedNeuralModel) "SigLIP 2" else "Hızlı İndeks",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "İndeksleniyor: ${state.indexing.processed} / ${state.indexing.total}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            val remaining = (state.indexing.total - state.indexing.processed).coerceAtLeast(0)
+                            val etaText = if (state.indexing.avgMsPerPhoto > 1.0 && remaining > 0) {
+                                val etaSec = ((remaining * state.indexing.avgMsPerPhoto) / 1000.0).toInt()
+                                val min = etaSec / 60
+                                val sec = etaSec % 60
+                                if (min > 0) " • Kalan ~$min dk $sec sn" else " • Kalan ~$sec sn"
+                            } else ""
+                            Text(
+                                text = "${state.indexing.newlyIndexed} yeni, ${state.indexing.skippedCached} hazır$etaText",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = onStopIndexing,
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Durdur", style = MaterialTheme.typography.labelMedium)
+                        }
                     }
                     Spacer(Modifier.height(6.dp))
                     val frac = if (state.indexing.total > 0) {
@@ -270,7 +392,7 @@ fun SearchScreen(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        imageVector = if (state.isNeuralModelReady) Icons.Rounded.AutoAwesome else Icons.Rounded.Memory,
+                        imageVector = if (state.neuralIndexedCount > 0) Icons.Rounded.AutoAwesome else Icons.Rounded.Memory,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(16.dp)
@@ -278,9 +400,9 @@ fun SearchScreen(
                     Spacer(Modifier.width(6.dp))
                     Text(
                         text = if (state.query.isBlank()) {
-                            "Tüm indekslenmiş fotoğraflar (${state.results.size})"
+                            "İndekslenmiş fotoğraflar (${state.allPhotosCount})"
                         } else {
-                            "${state.results.size} eşleşme bulundu"
+                            "${state.results.size} eşleşme • ${if (state.neuralIndexedCount > 0) "SigLIP 2" else "Hızlı İndeks"}"
                         },
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Medium
@@ -297,7 +419,7 @@ fun SearchScreen(
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            text = String.format(Locale.US, "%.2f ms", state.lastLatencyMs),
+                            text = String.format(Locale.US, "%.1f ms", state.lastLatencyMs),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.secondary,
                             fontWeight = FontWeight.SemiBold
@@ -328,7 +450,7 @@ fun SearchScreen(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Farklı Türkçe kavramlar deneyin veya Model sekmesinden SigLIP 2 Nöral motorunu aktifleştirin.",
+                            text = "Farklı bir Türkçe ifade deneyin veya üstten ayar (🎛) ikonuyla daha fazla fotoğraf indeksleyin.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -355,7 +477,6 @@ fun SearchScreen(
         }
     }
 
-    // Seçilen fotoğrafın ön-indeks detay penceresi
     state.selectedResult?.let { selected ->
         PhotoDetailDialog(
             result = selected,
@@ -399,7 +520,7 @@ private fun EmptyIndexPlaceholder(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Fotoğraflar bir kez analiz edilerek Türkçe arama indeksine kaydedilir. Sonrasında arama sırasında ML Kit olmadan anlık sorgu yapılır.",
+                    text = "Fotoğraflar bir kez analiz edilerek Türkçe arama indeksine kaydedilir. Sonrasında arama sırasında anlık sorgu yapılır.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -442,7 +563,6 @@ private fun PhotoGridCard(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Alt gradyan etiket bandı
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -457,7 +577,7 @@ private fun PhotoGridCard(
             val subtitle = if (showScore && result.matchedReasons.isNotEmpty()) {
                 result.matchedReasons.joinToString(" • ")
             } else {
-                result.photo.dominantColorsTr.split(",").take(2).joinToString(" • ") { it.trim() }
+                result.photo.bucketName
             }
             Text(
                 text = subtitle,
@@ -468,7 +588,6 @@ private fun PhotoGridCard(
             )
         }
 
-        // Sağ üstte benzerlik yüzdesi rozeti
         if (showScore) {
             Surface(
                 modifier = Modifier
@@ -558,14 +677,14 @@ private fun PhotoDetailDialog(
                 DetailRow("Tarih", if (photo.dateTakenMillis > 0) dateFmt.format(Date(photo.dateTakenMillis)) else "-")
                 DetailRow("Çözünürlük", "${photo.width} × ${photo.height} px")
                 DetailRow("Baskın Türkçe Renkler", photo.dominantColorsTr.ifBlank { "-" })
-                DetailRow("Ön-İndeks Sahne Etiketleri", photo.sceneTagsTr.ifBlank { "-" })
+                DetailRow("Ön-İndeks Etiketleri", photo.sceneTagsTr.ifBlank { "-" })
                 DetailRow("Zaman & Mevsim İndeksi", photo.timeAndSeasonTr.ifBlank { "-" })
                 DetailRow(
                     "Vektör Gömme Durumu",
                     if (photo.indexedWithNeural) {
                         "768-dim SigLIP 2 ONNX + 32-dim Görsel İmza"
                     } else {
-                        "32-dim Görsel İmza + Türkçe Anlamsal İndeks"
+                        "32-dim Görsel İmza + Türkçe İndeks"
                     }
                 )
 

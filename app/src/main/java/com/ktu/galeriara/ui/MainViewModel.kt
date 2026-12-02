@@ -5,15 +5,19 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ktu.galeriara.GaleriAraApp
 import com.ktu.galeriara.data.db.AppDatabase
-import com.ktu.galeriara.data.db.PhotoIndexEntity
+import com.ktu.galeriara.data.db.PhotoHeader
 import com.ktu.galeriara.indexing.DemoGalleryGenerator
+import com.ktu.galeriara.indexing.GalleryAlbumInfo
 import com.ktu.galeriara.indexing.GalleryIndexWorker
+import com.ktu.galeriara.indexing.GalleryScanner
 import com.ktu.galeriara.indexing.IndexingProgress
 import com.ktu.galeriara.ml.ModelDownloadState
 import com.ktu.galeriara.search.SearchEngineMode
 import com.ktu.galeriara.search.SearchResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,6 +31,12 @@ data class SearchBenchmarkLog(
     val latencyMs: Double,
     val modeLabel: String
 )
+
+enum class IndexLimitOption(val label: String, val maxCount: Int?) {
+    RECENT_300("Son 300", 300),
+    RECENT_1000("Son 1.000", 1000),
+    ALL("Tümü", null)
+}
 
 data class MainUiState(
     val query: String = "",
@@ -43,7 +53,10 @@ data class MainUiState(
     val hasGalleryPermission: Boolean = false,
     val selectedResult: SearchResult? = null,
     val benchmarkLogs: List<SearchBenchmarkLog> = emptyList(),
-    val statusBanner: String? = null
+    val statusBanner: String? = null,
+    val availableAlbums: List<GalleryAlbumInfo> = emptyList(),
+    val selectedAlbum: String? = null,
+    val selectedLimit: IndexLimitOption = IndexLimitOption.RECENT_1000
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -54,7 +67,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
-    private var cachedPhotos: List<PhotoIndexEntity> = emptyList()
+    private var cachedHeaders: List<PhotoHeader> = emptyList()
     private var searchJob: Job? = null
     private var downloadJob: Job? = null
     private var indexJob: Job? = null
@@ -62,18 +75,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         refreshModelAndDbMetrics()
 
+        // Mevcut 768-dim vektörleri güvenli sayfalı okumayla RAM önbelleğine yükle
         viewModelScope.launch {
-            dao.observeAll().collect { photos ->
-                cachedPhotos = photos
-                val neuralCount = photos.count { it.indexedWithNeural }
+            app.vectorCache.ensureLoadedFromDb(dao)
+            refreshModelAndDbMetrics()
+            if (_uiState.value.query.isNotBlank()) {
+                executeSearch(_uiState.value.query, recordBenchmark = false, debounceMs = 0L)
+            }
+        }
+
+        // Yalnızca hafif başlıkları (BLOB'suz) gözlemle -> CursorWindow taşması sıfır!
+        viewModelScope.launch {
+            dao.observeHeaders().collect { headers ->
+                cachedHeaders = headers
+                val neuralCount = headers.count { it.indexedWithNeural }
                 _uiState.update {
                     it.copy(
-                        allPhotosCount = photos.size,
+                        allPhotosCount = headers.size,
                         neuralIndexedCount = neuralCount,
-                        databaseSizeKb = readDbSizeKb()
+                        databaseSizeKb = readDbSizeKb(),
+                        activeEngineMode = if (it.isNeuralModelReady && neuralCount > 0) {
+                            SearchEngineMode.SIGLIP2_NEURAL
+                        } else {
+                            SearchEngineMode.TURKISH_PREINDEX
+                        }
                     )
                 }
-                executeSearch(_uiState.value.query, recordBenchmark = false)
+                // İndeksleme aktifken her 16 fotoğrafta bir aramayı yeniden tetikleme (akıcılık için)
+                if (!_uiState.value.indexing.isRunning) {
+                    executeSearch(_uiState.value.query, recordBenchmark = false, debounceMs = 0L)
+                }
             }
         }
 
@@ -95,11 +126,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onPermissionChanged(granted: Boolean) {
         _uiState.update { it.copy(hasGalleryPermission = granted) }
+        if (granted) {
+            refreshDeviceAlbums()
+        }
+    }
+
+    fun refreshDeviceAlbums() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val albums = GalleryScanner.scanAlbums(app).take(12)
+            _uiState.update { it.copy(availableAlbums = albums) }
+        }
+    }
+
+    fun onSelectAlbum(album: String?) {
+        _uiState.update { it.copy(selectedAlbum = album) }
+    }
+
+    fun onSelectLimit(limit: IndexLimitOption) {
+        _uiState.update { it.copy(selectedLimit = limit) }
     }
 
     fun onQueryChanged(newQuery: String) {
         _uiState.update { it.copy(query = newQuery) }
-        executeSearch(newQuery, recordBenchmark = newQuery.trim().length >= 2)
+        val trimmed = newQuery.trim()
+        executeSearch(
+            query = newQuery,
+            recordBenchmark = trimmed.length >= 2,
+            debounceMs = if (trimmed.isEmpty()) 0L else 240L
+        )
     }
 
     fun clearQuery() {
@@ -114,12 +168,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(statusBanner = null) }
     }
 
-    private fun executeSearch(query: String, recordBenchmark: Boolean) {
+    private fun executeSearch(query: String, recordBenchmark: Boolean, debounceMs: Long) {
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
-            val snapshot = cachedPhotos
+            if (debounceMs > 0L) {
+                delay(debounceMs)
+            }
+            // Önbellek henüz yüklenmediyse tamamlanmasını bekle
+            app.vectorCache.ensureLoadedFromDb(dao)
+
+            val snapshotHeaders = cachedHeaders
+            val vectorSnapshot = app.vectorCache.snapshot()
             val response = withContext(Dispatchers.Default) {
-                app.searchEngine.search(query, snapshot)
+                app.searchEngine.search(
+                    rawQuery = query,
+                    indexedPhotos = snapshotHeaders,
+                    neuralVectors = vectorSnapshot
+                )
             }
             _uiState.update { state ->
                 val updatedLogs = if (recordBenchmark && response.query.isNotEmpty()) {
@@ -146,20 +211,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun indexDeviceGallery(forceReindex: Boolean = false) {
         if (indexJob?.isActive == true) return
+        val album = _uiState.value.selectedAlbum
+        val limit = _uiState.value.selectedLimit.maxCount
+
         indexJob = viewModelScope.launch {
-            val summary = app.galleryIndexer.indexGallery(
-                includeDeviceGallery = true,
-                includeDemoPhotos = false,
-                forceReindexAll = forceReindex
-            )
-            refreshModelAndDbMetrics()
-            val msg = if (summary.total == 0) {
-                "Cihaz galerisinde fotoğraf bulunamadı. Test için Demo Galeri yükleyebilirsiniz."
-            } else {
-                "Ön-indeksleme tamamlandı: ${summary.newlyIndexed} yeni, ${summary.skippedCached} önbellekten (${summary.lastDurationMs} ms)."
+            try {
+                val summary = app.galleryIndexer.indexGallery(
+                    includeDeviceGallery = true,
+                    includeDemoPhotos = false,
+                    forceReindexAll = forceReindex,
+                    albumFilter = album,
+                    maxCount = limit
+                )
+                refreshModelAndDbMetrics()
+                executeSearch(_uiState.value.query, recordBenchmark = false, debounceMs = 0L)
+                val msg = if (summary.total == 0) {
+                    "Seçili kapsamda fotoğraf bulunamadı."
+                } else {
+                    "Ön-indeksleme bitti: ${summary.newlyIndexed} yeni, ${summary.skippedCached} önbellekten atlandı (${summary.lastDurationMs / 1000.0} sn)."
+                }
+                _uiState.update { it.copy(statusBanner = msg) }
+            } catch (_: CancellationException) {
+                refreshModelAndDbMetrics()
+                executeSearch(_uiState.value.query, recordBenchmark = false, debounceMs = 0L)
+                val p = _uiState.value.indexing
+                _uiState.update {
+                    it.copy(
+                        statusBanner = "İndeksleme duraklatıldı (${p.newlyIndexed} yeni fotoğraf kaydedildi). İstediğin zaman kaldığın yerden devam edebilirsin."
+                    )
+                }
             }
-            _uiState.update { it.copy(statusBanner = msg) }
         }
+    }
+
+    fun stopIndexing() {
+        indexJob?.cancel()
     }
 
     fun scheduleBackgroundIndexing() {
@@ -178,9 +264,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 forceReindexAll = false
             )
             refreshModelAndDbMetrics()
+            executeSearch(_uiState.value.query, recordBenchmark = false, debounceMs = 0L)
             _uiState.update {
                 it.copy(
-                    statusBanner = "12 örnek demo fotoğraf önceden analiz edilip indekslendi (${summary.lastDurationMs} ms)."
+                    statusBanner = "12 örnek demo fotoğraf analiz edilip indekslendi (${summary.lastDurationMs} ms)."
                 )
             }
         }
@@ -188,7 +275,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearDemoGallery() {
         viewModelScope.launch(Dispatchers.IO) {
+            val demoIds = cachedHeaders.filter { it.isDemo }.map { it.id }
             dao.deleteDemoPhotos()
+            app.vectorCache.removeAll(demoIds)
             DemoGalleryGenerator.clearDemoFiles(app)
             withContext(Dispatchers.Main) {
                 refreshModelAndDbMetrics()
@@ -204,16 +293,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             refreshModelAndDbMetrics()
             if (ok) {
                 _uiState.update {
-                    it.copy(statusBanner = "SigLIP 2 Türkçe/Çok Dilli ONNX modeli hazır! Nöral indeksleme başlatılıyor...")
+                    it.copy(statusBanner = "SigLIP 2 modeli hazır! Seçili kapsam için nöral indeksleme başlatılıyor...")
                 }
-                val hasDemo = cachedPhotos.any { it.isDemo }
-                val hasDevice = cachedPhotos.any { !it.isDemo }
-                app.galleryIndexer.indexGallery(
-                    includeDeviceGallery = hasDevice || _uiState.value.hasGalleryPermission,
-                    includeDemoPhotos = hasDemo,
-                    forceReindexAll = true
-                )
-                refreshModelAndDbMetrics()
+                indexDeviceGallery(forceReindex = false)
             }
         }
     }
@@ -243,7 +325,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 modelDiskSizeMb = modelMb,
                 databaseSizeKb = readDbSizeKb(),
                 activeEngineMode = if (ready && it.neuralIndexedCount > 0) {
-                    SearchEngineMode.HYBRID_SIGLIP2
+                    SearchEngineMode.SIGLIP2_NEURAL
                 } else {
                     SearchEngineMode.TURKISH_PREINDEX
                 }
