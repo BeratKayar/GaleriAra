@@ -136,5 +136,12 @@ class TurkishSearchEngineTest {
         assertEquals(1, res.results.size)
         assertEquals("cat", res.results.first().photo.id)
         assertTrue(res.results.first().scorePercent >= 70)
+
+        // Alakasız düşük kosinüs (cos=0.05) asla %91'e esnetilmemeli, elenmeli
+        val unrelatedEngine = TurkishSearchEngine(
+            textEmbedder = { _ -> FloatVectorCodec.l2Normalize(floatArrayOf(0.05f, 0.04f, 0.99f, 0f)) }
+        )
+        val noMatchRes = unrelatedEngine.search("kedi", photos, vectors)
+        assertEquals(0, noMatchRes.results.size)
     }
 }

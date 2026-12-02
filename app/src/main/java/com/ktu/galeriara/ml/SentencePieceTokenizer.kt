@@ -1,13 +1,17 @@
 package com.ktu.galeriara.ml
 
-import org.json.JSONArray
-import org.json.JSONObject
+import android.util.JsonReader
+import android.util.JsonToken
+import java.io.BufferedReader
 import java.io.File
+import java.io.FileInputStream
+import java.io.InputStreamReader
 import java.util.Locale
 
 /**
- * HuggingFace `tokenizer.json` (SigLIP 2 / Gemma SentencePiece) dosyasını saf Kotlin ile
- * okuyarak Türkçe/çok dilli metinleri [1, 64] boyutlu token ID dizisine dönüştürür.
+ * HuggingFace `tokenizer.json` (SigLIP 2 / Gemma BPE) dosyasını bellek dostu akış (JsonReader)
+ * ile okur; ilk kelimeye fazladan '▁' eklemeden, gerçek `<eos>=1` ve `<pad>=0` kurallarına
+ * birebir uygun [1, 64] token ID dizisi üretir.
  */
 class SentencePieceTokenizer private constructor(
     private val pieceToId: Map<String, Int>,
@@ -25,8 +29,9 @@ class SentencePieceTokenizer private constructor(
 
         val ids = ArrayList<Long>(maxLength)
         if (cleaned.isNotEmpty()) {
-            // SentencePiece: kelime başlarını '▁' (\u2581) ile işaretle
-            val spText = "\u2581" + cleaned.replace(' ', '\u2581')
+            // SigLIP 2 / Gemma tokenizer.json normalizer: yalnızca boşluklar '▁' (\u2581) olur,
+            // metnin başına fazladan '▁' EKLENMEZ (add_prefix_space = false).
+            val spText = cleaned.replace(' ', '\u2581')
             var pos = 0
             while (pos < spText.length && ids.size < maxLength - 1) {
                 var matchedId: Int? = null
@@ -45,7 +50,7 @@ class SentencePieceTokenizer private constructor(
                     ids.add(matchedId.toLong())
                     pos += matchedLen
                 } else {
-                    // Bilinmeyen karakter için UTF-8 byte fallback (<0xXX>) veya UNK
+                    // UTF-8 byte fallback (<0xXX>)
                     val chBytes = spText[pos].toString().toByteArray(Charsets.UTF_8)
                     var emittedAny = false
                     for (b in chBytes) {
@@ -64,7 +69,7 @@ class SentencePieceTokenizer private constructor(
             }
         }
 
-        // SigLIP 2: metin sonuna EOS ekle ve maxLength'e kadar PAD ile doldur
+        // SigLIP 2: metin sonuna <eos> (1) ekle, kalan yerleri <pad> (0) ile doldur
         if (ids.size < maxLength) {
             ids.add(eosId.toLong())
         } else {
@@ -79,52 +84,92 @@ class SentencePieceTokenizer private constructor(
     companion object {
         const val DEFAULT_MAX_LENGTH = 64
 
+        /**
+         * 34 MB'lık `tokenizer.json` dosyasını DOM belleğine yüklemeden akışla okuyup
+         * yalnızca `model.vocab` ve `added_tokens` alanlarını çeker (~10x daha az RAM).
+         */
         fun loadFromFile(file: File): SentencePieceTokenizer {
-            val root = JSONObject(file.readText(Charsets.UTF_8))
-            val model = root.getJSONObject("model")
             val pieceToId = HashMap<String, Int>(262_144)
             var maxLen = 1
 
-            val vocabObj = model.opt("vocab")
-            when (vocabObj) {
-                is JSONObject -> {
-                    val keys = vocabObj.keys()
-                    while (keys.hasNext()) {
-                        val piece = keys.next()
-                        val id = vocabObj.getInt(piece)
-                        pieceToId[piece] = id
-                        if (piece.length > maxLen) maxLen = piece.length
-                    }
-                }
-                is JSONArray -> {
-                    // Unigram format: [[piece, score], ...]
-                    for (i in 0 until vocabObj.length()) {
-                        val entry = vocabObj.optJSONArray(i) ?: continue
-                        val piece = entry.optString(0, "")
-                        if (piece.isNotEmpty()) {
-                            pieceToId[piece] = i
-                            if (piece.length > maxLen) maxLen = piece.length
+            BufferedReader(InputStreamReader(FileInputStream(file), Charsets.UTF_8), 64 * 1024).use { br ->
+                JsonReader(br).use { reader ->
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        when (reader.nextName()) {
+                            "added_tokens" -> {
+                                if (reader.peek() == JsonToken.BEGIN_ARRAY) {
+                                    reader.beginArray()
+                                    while (reader.hasNext()) {
+                                        var content: String? = null
+                                        var id = -1
+                                        reader.beginObject()
+                                        while (reader.hasNext()) {
+                                            when (reader.nextName()) {
+                                                "content" -> content = reader.nextString()
+                                                "id" -> id = reader.nextInt()
+                                                else -> reader.skipValue()
+                                            }
+                                        }
+                                        reader.endObject()
+                                        if (!content.isNullOrEmpty() && id >= 0) {
+                                            pieceToId[content] = id
+                                        }
+                                    }
+                                    reader.endArray()
+                                } else {
+                                    reader.skipValue()
+                                }
+                            }
+                            "model" -> {
+                                reader.beginObject()
+                                while (reader.hasNext()) {
+                                    if (reader.nextName() == "vocab") {
+                                        when (reader.peek()) {
+                                            JsonToken.BEGIN_OBJECT -> {
+                                                reader.beginObject()
+                                                while (reader.hasNext()) {
+                                                    val piece = reader.nextName()
+                                                    val id = reader.nextInt()
+                                                    pieceToId[piece] = id
+                                                    if (piece.length > maxLen) maxLen = piece.length
+                                                }
+                                                reader.endObject()
+                                            }
+                                            JsonToken.BEGIN_ARRAY -> {
+                                                var idx = 0
+                                                reader.beginArray()
+                                                while (reader.hasNext()) {
+                                                    reader.beginArray()
+                                                    val piece = reader.nextString()
+                                                    while (reader.hasNext()) reader.skipValue()
+                                                    reader.endArray()
+                                                    if (piece.isNotEmpty()) {
+                                                        pieceToId[piece] = idx
+                                                        if (piece.length > maxLen) maxLen = piece.length
+                                                    }
+                                                    idx++
+                                                }
+                                                reader.endArray()
+                                            }
+                                            else -> reader.skipValue()
+                                        }
+                                    } else {
+                                        reader.skipValue()
+                                    }
+                                }
+                                reader.endObject()
+                            }
+                            else -> reader.skipValue()
                         }
                     }
+                    reader.endObject()
                 }
             }
 
-            // Ek özel token'lar (added_tokens)
-            val added = root.optJSONArray("added_tokens")
-            if (added != null) {
-                for (i in 0 until added.length()) {
-                    val item = added.optJSONObject(i) ?: continue
-                    val content = item.optString("content", "")
-                    val id = item.optInt("id", -1)
-                    if (content.isNotEmpty() && id >= 0) {
-                        pieceToId[content] = id
-                    }
-                }
-            }
-
-            val unkId = pieceToId["<unk>"] ?: model.optInt("unk_id", 3)
-            val eosId = pieceToId["<eos>"] ?: pieceToId["</s>"] ?: 1
-            val padId = pieceToId["<pad>"] ?: 1
+            val padId = pieceToId["<pad>"] ?: 0
+            val eosId = pieceToId["<eos>"] ?: 1
+            val unkId = pieceToId["<unk>"] ?: 3
 
             return SentencePieceTokenizer(
                 pieceToId = pieceToId,

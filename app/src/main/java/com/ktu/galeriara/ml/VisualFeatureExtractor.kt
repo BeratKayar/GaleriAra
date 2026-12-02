@@ -22,7 +22,7 @@ data class VisualFeatureResult(
  */
 object VisualFeatureExtractor {
 
-    private const val SAMPLE_SIZE = 96
+    private const val SAMPLE_SIZE = 48
 
     fun extract(bitmap: Bitmap, originalWidth: Int, originalHeight: Int): VisualFeatureResult {
         val scaled = if (bitmap.width != SAMPLE_SIZE || bitmap.height != SAMPLE_SIZE) {

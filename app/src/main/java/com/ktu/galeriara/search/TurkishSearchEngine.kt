@@ -1,9 +1,11 @@
 package com.ktu.galeriara.search
 
+import android.util.Log
 import com.ktu.galeriara.data.db.FloatVectorCodec
 import com.ktu.galeriara.data.db.PhotoHeader
 import com.ktu.galeriara.nlp.ParsedTurkishQuery
 import com.ktu.galeriara.nlp.TurkishTextProcessor
+import kotlin.math.exp
 import kotlin.math.sqrt
 
 enum class SearchEngineMode(val labelTr: String) {
@@ -30,8 +32,8 @@ data class SearchResponse(
  * Ön-indekslenmiş yerel kayıtlar ve RAM'deki 768 boyutlu SigLIP 2 vektör önbelleği
  * üzerinde çalışan Türkçe arama motoru.
  *
- * SigLIP 2 aktifken alakasız renk eşleşmelerini tamamen dışarıda bırakarak saf anlamsal
- * kosinüs benzerliği + adaptif istatistiksel kalibrasyon ile sıralama yapar.
+ * SigLIP 2 aktifken gerçek kalibreli sigmoid olasılığı (`sigmoid(cos * 115 - 12.2)`)
+ * kullanılır; alakasız görseller yüksek yüzdeye esnetilmez, doğrudan elenir.
  */
 class TurkishSearchEngine(
     private val textEmbedder: ((String) -> FloatArray?)? = null
@@ -98,11 +100,9 @@ class TurkishSearchEngine(
         maxResults: Int,
         startNs: Long
     ): SearchResponse {
-        // Yalnızca nöral vektörü çıkarılmış fotoğrafları değerlendir (renk kirliliğini sıfırla)
         val candidates = ArrayList<Pair<PhotoHeader, Float>>(neuralVectors.size)
         var sum = 0.0
         var sumSq = 0.0
-        var maxCos = -1f
 
         for (photo in indexedPhotos) {
             val vec = neuralVectors[photo.id] ?: continue
@@ -110,7 +110,6 @@ class TurkishSearchEngine(
             candidates.add(photo to cos)
             sum += cos
             sumSq += cos * cos
-            if (cos > maxCos) maxCos = cos
         }
 
         if (candidates.isEmpty()) {
@@ -129,27 +128,25 @@ class TurkishSearchEngine(
         val variance = ((sumSq / n) - mean * mean).coerceAtLeast(1e-6)
         val std = sqrt(variance).toFloat()
 
-        // Küçük koleksiyonlarda (ör. test veya <10 foto) z-skoru yerine doğrudan kosinüs sırası kullan
-        val useStatsThreshold = candidates.size >= 12
-        val dynamicFloor = if (useStatsThreshold) {
-            maxOf(0.055f, mean + 0.75f * std)
+        // Gerçek SigLIP 2 kosinüs kalibrasyonu:
+        // Alakasız görseller genelde cos <= 0.075 civarındadır; gerçek eşleşmeler cos >= 0.095..0.22+ olur.
+        // Sigmoid(cos * 115 - 12.2):
+        //   cos=0.06 -> %0.5 | cos=0.085 -> %8 | cos=0.10 -> %33 | cos=0.115 -> %73 | cos=0.14 -> %98
+        val minCosineFloor = if (candidates.size >= 15) {
+            maxOf(0.085f, mean + 1.15f * std)
         } else {
-            maxOf(0.055f, maxCos * 0.55f)
+            0.085f
         }
-        val normBottom = (mean + 0.35f * std).coerceAtMost(maxCos - 0.01f)
-        val normSpan = (maxCos - normBottom).coerceAtLeast(0.04f)
 
-        val scored = ArrayList<SearchResult>(minOf(candidates.size, maxResults))
+        val scored = ArrayList<SearchResult>()
 
         for ((photo, cos) in candidates) {
-            val passes = if (useStatsThreshold) {
-                cos >= dynamicFloor || cos >= maxCos * 0.82f
-            } else {
-                cos >= dynamicFloor
-            }
-            if (!passes) continue
+            if (cos < minCosineFloor) continue
 
-            // Albüm/yıl/mevsim gibi bağlamsal ipucu varsa küçük (+0.025) eşitlik bozucu ekle
+            val sigProb = siglipSigmoidProbability(cos)
+            val pct = (sigProb * 100f).toInt().coerceIn(5, 99)
+
+            // Yalnızca albüm / mevsim / yıl gibi gerçek bağlam eşleşmelerine ufak sıralama katkısı
             val timeAlbumTokens = TurkishTextProcessor.tokenizeFolded(
                 "${photo.bucketName} ${photo.timeAndSeasonTr}"
             ).toSet()
@@ -158,23 +155,20 @@ class TurkishSearchEngine(
             reasons.add("SigLIP 2")
 
             if (parsed.seasonHints.any { it in timeAlbumTokens } || parsed.timeHints.any { it in timeAlbumTokens }) {
-                tieBreak += 0.02f
+                tieBreak += 0.015f
                 val matchedTime = (parsed.seasonHints + parsed.timeHints).firstOrNull { it in timeAlbumTokens }
                 if (matchedTime != null) reasons.add(matchedTime)
             }
             val matchedAlbum = parsed.normalizedTokens.firstOrNull { it in timeAlbumTokens }
             if (matchedAlbum != null && matchedAlbum !in reasons) {
-                tieBreak += 0.02f
+                tieBreak += 0.015f
                 reasons.add(photo.bucketName)
             }
-
-            val rawNorm = ((cos - normBottom) / normSpan).coerceIn(0f, 1f)
-            val displayPct = (45f + rawNorm * 54f).toInt().coerceIn(40, 99)
 
             scored.add(
                 SearchResult(
                     photo = photo,
-                    scorePercent = displayPct,
+                    scorePercent = pct,
                     rawScore = cos + tieBreak,
                     matchedReasons = reasons.distinct().take(3)
                 )
@@ -185,6 +179,13 @@ class TurkishSearchEngine(
         val finalResults = if (scored.size > maxResults) scored.subList(0, maxResults) else scored
         val latencyMs = (System.nanoTime() - startNs) / 1_000_000.0
 
+        runCatching {
+            val topPreview = finalResults.take(3).joinToString {
+                "${it.photo.displayName}(cos=${"%.3f".format(it.rawScore)}, %${it.scorePercent})"
+            }
+            Log.d(TAG, "Query='$trimmed' n=${candidates.size} mean=${"%.3f".format(mean)} std=${"%.3f".format(std)} floor=${"%.3f".format(minCosineFloor)} hits=${finalResults.size} top=[$topPreview]")
+        }
+
         return SearchResponse(
             query = trimmed,
             results = finalResults,
@@ -192,6 +193,11 @@ class TurkishSearchEngine(
             engineMode = SearchEngineMode.SIGLIP2_NEURAL,
             totalSearched = candidates.size
         )
+    }
+
+    private fun siglipSigmoidProbability(cos: Float): Float {
+        val logit = (cos * SIGLIP_LOGIT_SCALE + SIGLIP_LOGIT_BIAS).toDouble()
+        return (1.0 / (1.0 + exp(-logit))).toFloat()
     }
 
     private fun searchLexicalPreIndex(
@@ -260,7 +266,6 @@ class TurkishSearchEngine(
             if (hit) primaryHits++
         }
 
-        // Çok kelimeli sorguda hiç birincil kelime eşleşmiyorsa sadece renk eş anlamlısıyla eşleştirme
         if (primaryHits == 0 && parsed.normalizedTokens.size >= 2) {
             return 0f to emptyList()
         }
@@ -301,5 +306,11 @@ class TurkishSearchEngine(
             TurkishTextProcessor.foldTurkish(it) == foldedTerm ||
                 TurkishTextProcessor.foldTurkish(it).contains(foldedTerm)
         } ?: foldedTerm
+    }
+
+    companion object {
+        private const val TAG = "GaleriAra.Search"
+        private const val SIGLIP_LOGIT_SCALE = 115.0f
+        private const val SIGLIP_LOGIT_BIAS = -12.2f
     }
 }

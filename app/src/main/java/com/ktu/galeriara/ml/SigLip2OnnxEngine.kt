@@ -5,6 +5,7 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.graphics.Bitmap
+import android.util.Log
 import com.ktu.galeriara.data.db.FloatVectorCodec
 import java.io.File
 import java.nio.FloatBuffer
@@ -13,9 +14,10 @@ import java.nio.LongBuffer
 /**
  * Cihaz içi SigLIP 2 (Türkçe dahil çok dilli) ONNX Runtime çıkarım motoru.
  *
- * - Vision ve Text oturumlarını ayrı ayrı tembel (lazy) yükler: indeksleme sırasında 283 MB'lık
- *   text modeli RAM'e boşuna yüklenmez; XNNPACK hızlandırması ve yeniden kullanılabilir tamponlarla
- *   yüksek hızda ve düşük bellek baskısıyla çalışır.
+ * - 4'lü toplu görsel çıkarım (`encodeImageBatch`) ile bellek bant genişliği verimliliğini
+ *   artırarak indekslemeyi hızlandırır.
+ * - Türkçe istemlerde SigLIP 2'nin eğitim dağılımına uygun şablon ortalaması ("{sorgu}" +
+ *   "bir {sorgu} fotoğrafı") ile anlamsal doğruluğu yükseltir.
  */
 class SigLip2OnnxEngine(context: Context) {
 
@@ -33,9 +35,10 @@ class SigLip2OnnxEngine(context: Context) {
     @Volatile
     private var tokenizer: SentencePieceTokenizer? = null
 
-    // İndeksleme sırasında her fotoğrafta yeniden tahsisat yapmamak için tekrar kullanılan tamponlar
+    @Volatile
+    private var batchSupported: Boolean = true
+
     private val pixelBuffer = IntArray(IMAGE_SIZE * IMAGE_SIZE)
-    private val floatInputBuffer = FloatArray(3 * IMAGE_SIZE * IMAGE_SIZE)
 
     val visionModelFile: File get() = File(modelDir, VISION_FILE_NAME)
     val textModelFile: File get() = File(modelDir, TEXT_FILE_NAME)
@@ -57,7 +60,6 @@ class SigLip2OnnxEngine(context: Context) {
             setIntraOpNumThreads(threads)
             setInterOpNumThreads(1)
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-            // ARM cihazlarda XNNPACK donanım hızlandırmasını dene; desteklenmezse güvenle CPU'ya düş
             runCatching { addXnnpack(mapOf("intra_op_num_threads" to threads.toString())) }
         }
     }
@@ -68,13 +70,16 @@ class SigLip2OnnxEngine(context: Context) {
         if (!areFilesDownloaded()) return false
         return try {
             val ortEnv = env ?: OrtEnvironment.getEnvironment().also { env = it }
-            val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+            val cores = Runtime.getRuntime().availableProcessors()
+            val threads = (cores - 2).coerceIn(4, 6)
             visionSession = ortEnv.createSession(
                 visionModelFile.absolutePath,
                 buildSessionOptions(threads)
             )
+            Log.i(TAG, "Vision session loaded (threads=$threads, outputs=${visionSession?.outputNames})")
             true
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to load vision session", t)
             runCatching { visionSession?.close() }
             visionSession = null
             false
@@ -89,16 +94,20 @@ class SigLip2OnnxEngine(context: Context) {
             val ortEnv = env ?: OrtEnvironment.getEnvironment().also { env = it }
             val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
             if (tokenizer == null) {
+                val t0 = System.currentTimeMillis()
                 tokenizer = SentencePieceTokenizer.loadFromFile(tokenizerFile)
+                Log.i(TAG, "Tokenizer loaded via JsonReader in ${System.currentTimeMillis() - t0} ms")
             }
             if (textSession == null) {
                 textSession = ortEnv.createSession(
                     textModelFile.absolutePath,
                     buildSessionOptions(threads)
                 )
+                Log.i(TAG, "Text session loaded (outputs=${textSession?.outputNames})")
             }
             true
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to load text session", t)
             runCatching { textSession?.close() }
             textSession = null
             false
@@ -108,14 +117,75 @@ class SigLip2OnnxEngine(context: Context) {
     fun ensureLoaded(): Boolean = ensureVisionLoaded()
 
     /**
-     * Fotoğrafı 224x224 RGB [-1, 1] tensörüne dönüştürür ve L2-normalize 768-dim vektör döndürür.
+     * Bir grup fotoğrafı tek ONNX çağrısında [B, 3, 224, 224] olarak kodlar.
+     * Model dinamik batch desteklemezse otomatik olarak tekli moda düşer.
      */
+    @Synchronized
+    fun encodeImageBatch(bitmaps: List<Bitmap>): List<FloatArray?> {
+        if (bitmaps.isEmpty()) return emptyList()
+        if (!ensureVisionLoaded()) return List(bitmaps.size) { null }
+        if (bitmaps.size == 1 || !batchSupported) {
+            return bitmaps.map { runCatching { encodeImageSingle(it) }.getOrNull() }
+        }
+
+        return try {
+            val ortEnv = env ?: return List(bitmaps.size) { null }
+            val session = visionSession ?: return List(bitmaps.size) { null }
+            val batchSize = bitmaps.size
+            val singleFloats = 3 * IMAGE_SIZE * IMAGE_SIZE
+            val batchBuffer = FloatArray(batchSize * singleFloats)
+
+            for (b in 0 until batchSize) {
+                fillChwFloatBuffer(bitmaps[b], batchBuffer, b * singleFloats)
+            }
+
+            val inputName = session.inputNames.firstOrNull { it.contains("pixel") }
+                ?: session.inputNames.first()
+            val shape = longArrayOf(batchSize.toLong(), 3L, IMAGE_SIZE.toLong(), IMAGE_SIZE.toLong())
+
+            OnnxTensor.createTensor(ortEnv, FloatBuffer.wrap(batchBuffer), shape).use { inputTensor ->
+                session.run(mapOf(inputName to inputTensor)).use { result ->
+                    val rows = extractBatchEmbeddings(result, batchSize)
+                    if (rows != null && rows.size == batchSize) {
+                        rows.map { FloatVectorCodec.l2Normalize(it) }
+                    } else {
+                        batchSupported = false
+                        bitmaps.map { runCatching { encodeImageSingle(it) }.getOrNull() }
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Batch vision inference fell back to single mode: ${t.message}")
+            batchSupported = false
+            bitmaps.map { runCatching { encodeImageSingle(it) }.getOrNull() }
+        }
+    }
+
     @Synchronized
     fun encodeImage(bitmap: Bitmap): FloatArray? {
         if (!ensureVisionLoaded()) return null
+        return runCatching { encodeImageSingle(bitmap) }.getOrNull()
+    }
+
+    private fun encodeImageSingle(bitmap: Bitmap): FloatArray? {
         val ortEnv = env ?: return null
         val session = visionSession ?: return null
+        val singleBuffer = FloatArray(3 * IMAGE_SIZE * IMAGE_SIZE)
+        fillChwFloatBuffer(bitmap, singleBuffer, 0)
 
+        val inputName = session.inputNames.firstOrNull { it.contains("pixel") }
+            ?: session.inputNames.first()
+        val shape = longArrayOf(1L, 3L, IMAGE_SIZE.toLong(), IMAGE_SIZE.toLong())
+
+        OnnxTensor.createTensor(ortEnv, FloatBuffer.wrap(singleBuffer), shape).use { inputTensor ->
+            session.run(mapOf(inputName to inputTensor)).use { result ->
+                val raw = extractBatchEmbeddings(result, 1)?.firstOrNull() ?: return null
+                return FloatVectorCodec.l2Normalize(raw)
+            }
+        }
+    }
+
+    private fun fillChwFloatBuffer(bitmap: Bitmap, target: FloatArray, offset: Int) {
         val prepared = centerCropAndResize(bitmap, IMAGE_SIZE)
         prepared.getPixels(pixelBuffer, 0, IMAGE_SIZE, 0, 0, IMAGE_SIZE, IMAGE_SIZE)
         if (prepared !== bitmap) prepared.recycle()
@@ -124,34 +194,48 @@ class SigLip2OnnxEngine(context: Context) {
         val invHalf = 1f / 127.5f
         for (i in 0 until planeSize) {
             val px = pixelBuffer[i]
-            floatInputBuffer[i] = ((px shr 16) and 0xFF) * invHalf - 1.0f
-            floatInputBuffer[planeSize + i] = ((px shr 8) and 0xFF) * invHalf - 1.0f
-            floatInputBuffer[2 * planeSize + i] = (px and 0xFF) * invHalf - 1.0f
-        }
-
-        val inputName = session.inputNames.firstOrNull { it.contains("pixel") }
-            ?: session.inputNames.first()
-
-        val shape = longArrayOf(1L, 3L, IMAGE_SIZE.toLong(), IMAGE_SIZE.toLong())
-        OnnxTensor.createTensor(ortEnv, FloatBuffer.wrap(floatInputBuffer), shape).use { inputTensor ->
-            session.run(mapOf(inputName to inputTensor)).use { result ->
-                val rawEmbedding = extractEmbedding(result) ?: return null
-                return FloatVectorCodec.l2Normalize(rawEmbedding)
-            }
+            target[offset + i] = ((px shr 16) and 0xFF) * invHalf - 1.0f
+            target[offset + planeSize + i] = ((px shr 8) and 0xFF) * invHalf - 1.0f
+            target[offset + 2 * planeSize + i] = (px and 0xFF) * invHalf - 1.0f
         }
     }
 
     /**
-     * Türkçe doğal dil istemini ortak 768-dim gömme uzayına dönüştürür.
+     * Türkçe doğal dil istemini SigLIP 2'nin eğitim dağılımına uygun şablon ortalamasıyla
+     * ortak 768 boyutlu gömme uzayına dönüştürür.
      */
     @Synchronized
     fun encodeText(turkishPrompt: String): FloatArray? {
         if (!ensureTextLoaded()) return null
+        val clean = turkishPrompt.trim()
+        if (clean.isEmpty()) return null
+
+        // Kısa (1-3 kelimelik) Türkçe sorgularda SigLIP 2 için şablon ortalaması doğruluğu ciddi artırır
+        val wordCount = clean.split(Regex("\\s+")).size
+        val prompts = if (wordCount <= 3) {
+            listOf(clean, "bir $clean fotoğrafı")
+        } else {
+            listOf(clean)
+        }
+
+        val vectors = prompts.mapNotNull { runCatching { encodeSingleText(it) }.getOrNull() }
+        if (vectors.isEmpty()) return null
+        if (vectors.size == 1) return vectors.first()
+
+        val dim = vectors.first().size
+        val avg = FloatArray(dim)
+        for (v in vectors) {
+            for (i in 0 until dim) avg[i] += v[i]
+        }
+        return FloatVectorCodec.l2Normalize(avg)
+    }
+
+    private fun encodeSingleText(prompt: String): FloatArray? {
         val ortEnv = env ?: return null
         val session = textSession ?: return null
         val tok = tokenizer ?: return null
 
-        val tokenIds = tok.encode(turkishPrompt, SentencePieceTokenizer.DEFAULT_MAX_LENGTH)
+        val tokenIds = tok.encode(prompt, SentencePieceTokenizer.DEFAULT_MAX_LENGTH)
         val inputName = session.inputNames.firstOrNull { it.contains("input_ids") }
             ?: session.inputNames.first()
 
@@ -163,15 +247,16 @@ class SigLip2OnnxEngine(context: Context) {
             val maskName = session.inputNames.firstOrNull { it.contains("attention_mask") }
             var maskTensor: OnnxTensor? = null
             if (maskName != null) {
-                val mask = LongArray(tokenIds.size) { idx -> if (tokenIds[idx] == 1L) 0L else 1L }
+                // Gemma/SigLIP 2 pad_token_id = 0
+                val mask = LongArray(tokenIds.size) { idx -> if (tokenIds[idx] == 0L) 0L else 1L }
                 maskTensor = OnnxTensor.createTensor(ortEnv, LongBuffer.wrap(mask), shape)
                 inputs[maskName] = maskTensor
             }
 
             try {
                 session.run(inputs).use { result ->
-                    val rawEmbedding = extractEmbedding(result) ?: return null
-                    return FloatVectorCodec.l2Normalize(rawEmbedding)
+                    val raw = extractBatchEmbeddings(result, 1)?.firstOrNull() ?: return null
+                    return FloatVectorCodec.l2Normalize(raw)
                 }
             } finally {
                 maskTensor?.close()
@@ -179,31 +264,37 @@ class SigLip2OnnxEngine(context: Context) {
         }
     }
 
-    private fun extractEmbedding(result: OrtSession.Result): FloatArray? {
+    private fun extractBatchEmbeddings(result: OrtSession.Result, expectedBatch: Int): List<FloatArray>? {
         val preferred = listOf("pooler_output", "image_embeds", "text_embeds")
         for (name in preferred) {
             val opt = result.get(name)
             if (opt.isPresent) {
-                val extracted = flattenTo1D(opt.get().value)
-                if (extracted != null) return extracted
+                val rows = to2DFloatRows(opt.get().value, expectedBatch)
+                if (rows != null) return rows
             }
         }
         for (i in result.size() - 1 downTo 0) {
-            val extracted = flattenTo1D(result[i].value)
-            if (extracted != null && extracted.size >= 128) return extracted
+            val rows = to2DFloatRows(result[i].value, expectedBatch)
+            if (rows != null && rows.first().size >= 128) return rows
         }
         return null
     }
 
-    private fun flattenTo1D(value: Any?): FloatArray? {
+    private fun to2DFloatRows(value: Any?, expectedBatch: Int): List<FloatArray>? {
         return when (value) {
-            is FloatArray -> value
+            is FloatArray -> if (expectedBatch == 1) listOf(value) else null
             is Array<*> -> {
-                val first = value.firstOrNull()
-                when (first) {
-                    is FloatArray -> first
-                    is Array<*> -> (first.firstOrNull() as? FloatArray)
-                    else -> null
+                if (value.isEmpty()) return null
+                val first = value[0]
+                if (first is FloatArray) {
+                    val out = ArrayList<FloatArray>(value.size)
+                    for (item in value) {
+                        val row = item as? FloatArray ?: return null
+                        out.add(row)
+                    }
+                    out
+                } else {
+                    null
                 }
             }
             else -> null
@@ -240,6 +331,7 @@ class SigLip2OnnxEngine(context: Context) {
     }
 
     companion object {
+        private const val TAG = "GaleriAra.SigLIP2"
         const val IMAGE_SIZE = 224
         const val VISION_FILE_NAME = "vision_model_int8.onnx"
         const val TEXT_FILE_NAME = "text_model_int8.onnx"
