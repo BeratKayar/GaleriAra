@@ -7,6 +7,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
 import com.ktu.galeriara.data.db.FloatVectorCodec
+import com.ktu.galeriara.nlp.TurkishToVisualEnglish
 import java.io.File
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
@@ -14,10 +15,11 @@ import java.nio.LongBuffer
 /**
  * Cihaz içi SigLIP 2 (Türkçe dahil çok dilli) ONNX Runtime çıkarım motoru.
  *
- * - 4'lü toplu görsel çıkarım (`encodeImageBatch`) ile bellek bant genişliği verimliliğini
- *   artırarak indekslemeyi hızlandırır.
- * - Türkçe istemlerde SigLIP 2'nin eğitim dağılımına uygun şablon ortalaması ("{sorgu}" +
- *   "bir {sorgu} fotoğrafı") ile anlamsal doğruluğu yükseltir.
+ * - 4'lü toplu görsel çıkarım (`encodeImageBatch`) ile yüksek hızda ön-indeksleme yapar.
+ * - Arama anında Türkçe istemi görsel-İngilizce şablon köprüsünden geçirip kodlayarak
+ *   SigLIP 2'deki "Türkçe metin ekran görüntüsü" sapmasını ortadan kaldırır.
+ * - Ayrıca bir kez hesaplanan negatif ekran-görüntüsü/metin/logo vektörüyle
+ *   görsel aramalarda alakasız ekran görüntülerini temizler.
  */
 class SigLip2OnnxEngine(context: Context) {
 
@@ -37,6 +39,9 @@ class SigLip2OnnxEngine(context: Context) {
 
     @Volatile
     private var batchSupported: Boolean = true
+
+    @Volatile
+    private var cachedUiTextNegativeVec: FloatArray? = null
 
     private val pixelBuffer = IntArray(IMAGE_SIZE * IMAGE_SIZE)
 
@@ -76,7 +81,6 @@ class SigLip2OnnxEngine(context: Context) {
                 visionModelFile.absolutePath,
                 buildSessionOptions(threads)
             )
-            Log.i(TAG, "Vision session loaded (threads=$threads, outputs=${visionSession?.outputNames})")
             true
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to load vision session", t)
@@ -94,16 +98,13 @@ class SigLip2OnnxEngine(context: Context) {
             val ortEnv = env ?: OrtEnvironment.getEnvironment().also { env = it }
             val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
             if (tokenizer == null) {
-                val t0 = System.currentTimeMillis()
                 tokenizer = SentencePieceTokenizer.loadFromFile(tokenizerFile)
-                Log.i(TAG, "Tokenizer loaded via JsonReader in ${System.currentTimeMillis() - t0} ms")
             }
             if (textSession == null) {
                 textSession = ortEnv.createSession(
                     textModelFile.absolutePath,
                     buildSessionOptions(threads)
                 )
-                Log.i(TAG, "Text session loaded (outputs=${textSession?.outputNames})")
             }
             true
         } catch (t: Throwable) {
@@ -116,10 +117,6 @@ class SigLip2OnnxEngine(context: Context) {
 
     fun ensureLoaded(): Boolean = ensureVisionLoaded()
 
-    /**
-     * Bir grup fotoğrafı tek ONNX çağrısında [B, 3, 224, 224] olarak kodlar.
-     * Model dinamik batch desteklemezse otomatik olarak tekli moda düşer.
-     */
     @Synchronized
     fun encodeImageBatch(bitmaps: List<Bitmap>): List<FloatArray?> {
         if (bitmaps.isEmpty()) return emptyList()
@@ -201,23 +198,36 @@ class SigLip2OnnxEngine(context: Context) {
     }
 
     /**
-     * Türkçe doğal dil istemini SigLIP 2'nin eğitim dağılımına uygun şablon ortalamasıyla
-     * ortak 768 boyutlu gömme uzayına dönüştürür.
+     * Türkçe istemi görsel kavram şablonlarına dönüştürüp ortalama L2-normalize vektör üretir.
      */
     @Synchronized
     fun encodeText(turkishPrompt: String): FloatArray? {
         if (!ensureTextLoaded()) return null
-        val clean = turkishPrompt.trim()
-        if (clean.isEmpty()) return null
+        val plan = TurkishToVisualEnglish.buildPromptPlan(turkishPrompt)
+        if (plan.positivePrompts.isEmpty()) return null
+        Log.d(TAG, "Prompt '$turkishPrompt' -> ${plan.positivePrompts} (doc=${plan.isDocumentOrTextQuery})")
+        return encodePromptEnsemble(plan.positivePrompts)
+    }
 
-        // Kısa (1-3 kelimelik) Türkçe sorgularda SigLIP 2 için şablon ortalaması doğruluğu ciddi artırır
-        val wordCount = clean.split(Regex("\\s+")).size
-        val prompts = if (wordCount <= 3) {
-            listOf(clean, "bir $clean fotoğrafı")
-        } else {
-            listOf(clean)
-        }
+    /**
+     * Ekran görüntüsü / metin sayfası / sohbet / logo tespiti için tek seferlik önbelleklenen
+     * negatif referans vektörü (görsel aramalarda alakasız metin görsellerini bastırmak için).
+     */
+    @Synchronized
+    fun getUiTextNegativeEmbedding(): FloatArray? {
+        cachedUiTextNegativeVec?.let { return it }
+        if (!ensureTextLoaded()) return null
+        val vec = encodePromptEnsemble(
+            listOf(
+                "a smartphone screenshot of text messages, chat, app interface, or web page",
+                "a document page, printed text, emblem logo, or identity card with words"
+            )
+        )
+        cachedUiTextNegativeVec = vec
+        return vec
+    }
 
+    private fun encodePromptEnsemble(prompts: List<String>): FloatArray? {
         val vectors = prompts.mapNotNull { runCatching { encodeSingleText(it) }.getOrNull() }
         if (vectors.isEmpty()) return null
         if (vectors.size == 1) return vectors.first()
@@ -247,7 +257,6 @@ class SigLip2OnnxEngine(context: Context) {
             val maskName = session.inputNames.firstOrNull { it.contains("attention_mask") }
             var maskTensor: OnnxTensor? = null
             if (maskName != null) {
-                // Gemma/SigLIP 2 pad_token_id = 0
                 val mask = LongArray(tokenIds.size) { idx -> if (tokenIds[idx] == 0L) 0L else 1L }
                 maskTensor = OnnxTensor.createTensor(ortEnv, LongBuffer.wrap(mask), shape)
                 inputs[maskName] = maskTensor
@@ -322,6 +331,7 @@ class SigLip2OnnxEngine(context: Context) {
         visionSession = null
         textSession = null
         tokenizer = null
+        cachedUiTextNegativeVec = null
     }
 
     @Synchronized

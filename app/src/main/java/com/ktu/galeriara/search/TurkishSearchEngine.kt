@@ -5,6 +5,7 @@ import com.ktu.galeriara.data.db.FloatVectorCodec
 import com.ktu.galeriara.data.db.PhotoHeader
 import com.ktu.galeriara.nlp.ParsedTurkishQuery
 import com.ktu.galeriara.nlp.TurkishTextProcessor
+import com.ktu.galeriara.nlp.TurkishToVisualEnglish
 import kotlin.math.exp
 import kotlin.math.sqrt
 
@@ -32,18 +33,21 @@ data class SearchResponse(
  * Ön-indekslenmiş yerel kayıtlar ve RAM'deki 768 boyutlu SigLIP 2 vektör önbelleği
  * üzerinde çalışan Türkçe arama motoru.
  *
- * SigLIP 2 aktifken gerçek kalibreli sigmoid olasılığı (`sigmoid(cos * 115 - 12.2)`)
- * kullanılır; alakasız görseller yüksek yüzdeye esnetilmez, doğrudan elenir.
+ * - Görsel aramalarda (belge/ekran görüntüsü aranmıyorsa) negatif UI/metin/logo vektörüyle
+ *   karşıtsal (contrastive) temizleme uygular.
+ * - Dolaylı eş anlamlılardan gelen yapay mevsim/zaman bonuslarını vermez (yalnızca kullanıcının
+ *   doğrudan yazdığı mevsim/zaman/albüm kelimelerini dikkate alır).
  */
 class TurkishSearchEngine(
-    private val textEmbedder: ((String) -> FloatArray?)? = null
+    private val textEmbedder: ((String) -> FloatArray?)? = null,
+    private val negativeUiTextEmbedder: (() -> FloatArray?)? = null
 ) {
 
     fun search(
         rawQuery: String,
         indexedPhotos: List<PhotoHeader>,
         neuralVectors: Map<String, FloatArray> = emptyMap(),
-        maxResults: Int = 120
+        maxResults: Int = 80
     ): SearchResponse {
         val startNs = System.nanoTime()
         val trimmed = rawQuery.trim()
@@ -100,16 +104,42 @@ class TurkishSearchEngine(
         maxResults: Int,
         startNs: Long
     ): SearchResponse {
-        val candidates = ArrayList<Pair<PhotoHeader, Float>>(neuralVectors.size)
+        val plan = TurkishToVisualEnglish.buildPromptPlan(trimmed)
+        val negEmbedder = negativeUiTextEmbedder
+        val negUiVec: FloatArray? = if (!plan.isDocumentOrTextQuery && negEmbedder != null) {
+            runCatching { negEmbedder.invoke() }.getOrNull()
+        } else {
+            null
+        }
+
+        // Her fotoğraf için karşıtsal temizlenmiş etkin kosinüs skoru hesapla
+        val candidates = ArrayList<Triple<PhotoHeader, Float, Float>>(neuralVectors.size)
         var sum = 0.0
         var sumSq = 0.0
+        var maxEff = -1f
 
         for (photo in indexedPhotos) {
             val vec = neuralVectors[photo.id] ?: continue
-            val cos = FloatVectorCodec.cosineSimilarityNormalized(queryEmbedding, vec)
-            candidates.add(photo to cos)
-            sum += cos
-            sumSq += cos * cos
+            val rawCos = FloatVectorCodec.cosineSimilarityNormalized(queryEmbedding, vec)
+
+            // Görsel aramada ekran görüntüsü / metin belgesi / logo ise net biçimde bastır
+            var penalty = 0f
+            if (negUiVec != null) {
+                val uiCos = FloatVectorCodec.cosineSimilarityNormalized(negUiVec, vec)
+                if (uiCos > 0.075f) {
+                    penalty += (uiCos - 0.075f) * 0.55f
+                }
+                val bucketFold = TurkishTextProcessor.foldTurkish(photo.bucketName)
+                if (bucketFold.contains("screenshot") || bucketFold.contains("ekran")) {
+                    penalty += 0.018f
+                }
+            }
+
+            val effCos = rawCos - penalty
+            candidates.add(Triple(photo, rawCos, effCos))
+            sum += effCos
+            sumSq += effCos * effCos
+            if (effCos > maxEff) maxEff = effCos
         }
 
         if (candidates.isEmpty()) {
@@ -128,25 +158,22 @@ class TurkishSearchEngine(
         val variance = ((sumSq / n) - mean * mean).coerceAtLeast(1e-6)
         val std = sqrt(variance).toFloat()
 
-        // Gerçek SigLIP 2 kosinüs kalibrasyonu:
-        // Alakasız görseller genelde cos <= 0.075 civarındadır; gerçek eşleşmeler cos >= 0.095..0.22+ olur.
-        // Sigmoid(cos * 115 - 12.2):
-        //   cos=0.06 -> %0.5 | cos=0.085 -> %8 | cos=0.10 -> %33 | cos=0.115 -> %73 | cos=0.14 -> %98
-        val minCosineFloor = if (candidates.size >= 15) {
-            maxOf(0.085f, mean + 1.15f * std)
+        // Gerçek yüksek-güven eşiği: zayıf gürültü kuyruğunu kes
+        val minEffectiveFloor = if (candidates.size >= 15) {
+            maxOf(0.088f, mean + 1.55f * std, maxEff * 0.68f)
         } else {
-            0.085f
+            maxOf(0.088f, maxEff * 0.55f)
         }
 
         val scored = ArrayList<SearchResult>()
 
-        for ((photo, cos) in candidates) {
-            if (cos < minCosineFloor) continue
+        for ((photo, rawCos, effCos) in candidates) {
+            if (effCos < minEffectiveFloor) continue
 
-            val sigProb = siglipSigmoidProbability(cos)
-            val pct = (sigProb * 100f).toInt().coerceIn(5, 99)
+            val sigProb = siglipSigmoidProbability(effCos)
+            val pct = (sigProb * 100f).toInt().coerceIn(10, 99)
 
-            // Yalnızca albüm / mevsim / yıl gibi gerçek bağlam eşleşmelerine ufak sıralama katkısı
+            // Yalnızca kullanıcının AÇIKÇA yazdığı mevsim/zaman/albüm kelimelerine ufak bağlam bonusu
             val timeAlbumTokens = TurkishTextProcessor.tokenizeFolded(
                 "${photo.bucketName} ${photo.timeAndSeasonTr}"
             ).toSet()
@@ -154,14 +181,19 @@ class TurkishSearchEngine(
             val reasons = ArrayList<String>(3)
             reasons.add("SigLIP 2")
 
-            if (parsed.seasonHints.any { it in timeAlbumTokens } || parsed.timeHints.any { it in timeAlbumTokens }) {
-                tieBreak += 0.015f
-                val matchedTime = (parsed.seasonHints + parsed.timeHints).firstOrNull { it in timeAlbumTokens }
-                if (matchedTime != null) reasons.add(matchedTime)
+            if (plan.explicitSeasonHints.any { it in timeAlbumTokens }) {
+                tieBreak += 0.008f
+                plan.explicitSeasonHints.firstOrNull { it in timeAlbumTokens }?.let { reasons.add(it) }
             }
-            val matchedAlbum = parsed.normalizedTokens.firstOrNull { it in timeAlbumTokens }
-            if (matchedAlbum != null && matchedAlbum !in reasons) {
-                tieBreak += 0.015f
+            if (plan.explicitTimeHints.any { it in timeAlbumTokens }) {
+                tieBreak += 0.008f
+                plan.explicitTimeHints.firstOrNull { it in timeAlbumTokens }?.let { reasons.add(it) }
+            }
+            val matchedAlbum = parsed.normalizedTokens.firstOrNull {
+                it.length >= 4 && it in TurkishTextProcessor.tokenizeFolded(photo.bucketName)
+            }
+            if (matchedAlbum != null && photo.bucketName !in reasons) {
+                tieBreak += 0.01f
                 reasons.add(photo.bucketName)
             }
 
@@ -169,7 +201,7 @@ class TurkishSearchEngine(
                 SearchResult(
                     photo = photo,
                     scorePercent = pct,
-                    rawScore = cos + tieBreak,
+                    rawScore = effCos + tieBreak,
                     matchedReasons = reasons.distinct().take(3)
                 )
             )
@@ -181,9 +213,12 @@ class TurkishSearchEngine(
 
         runCatching {
             val topPreview = finalResults.take(3).joinToString {
-                "${it.photo.displayName}(cos=${"%.3f".format(it.rawScore)}, %${it.scorePercent})"
+                "${it.photo.displayName}(eff=${"%.3f".format(it.rawScore)}, %${it.scorePercent})"
             }
-            Log.d(TAG, "Query='$trimmed' n=${candidates.size} mean=${"%.3f".format(mean)} std=${"%.3f".format(std)} floor=${"%.3f".format(minCosineFloor)} hits=${finalResults.size} top=[$topPreview]")
+            Log.d(
+                TAG,
+                "Query='$trimmed' n=${candidates.size} mean=${"%.3f".format(mean)} std=${"%.3f".format(std)} max=${"%.3f".format(maxEff)} floor=${"%.3f".format(minEffectiveFloor)} hits=${finalResults.size} top=[$topPreview]"
+            )
         }
 
         return SearchResponse(
@@ -195,8 +230,10 @@ class TurkishSearchEngine(
         )
     }
 
-    private fun siglipSigmoidProbability(cos: Float): Float {
-        val logit = (cos * SIGLIP_LOGIT_SCALE + SIGLIP_LOGIT_BIAS).toDouble()
+    private fun siglipSigmoidProbability(effCos: Float): Float {
+        // İngilizce görsel şablon ortalaması için kalibreli SigLIP 2 sigmoidi:
+        // effCos=0.09 -> %20 | 0.11 -> %60 | 0.13 -> %89 | 0.15 -> %98
+        val logit = (effCos * SIGLIP_LOGIT_SCALE + SIGLIP_LOGIT_BIAS).toDouble()
         return (1.0 / (1.0 + exp(-logit))).toFloat()
     }
 
@@ -310,7 +347,7 @@ class TurkishSearchEngine(
 
     companion object {
         private const val TAG = "GaleriAra.Search"
-        private const val SIGLIP_LOGIT_SCALE = 115.0f
-        private const val SIGLIP_LOGIT_BIAS = -12.2f
+        private const val SIGLIP_LOGIT_SCALE = 92.0f
+        private const val SIGLIP_LOGIT_BIAS = -9.7f
     }
 }

@@ -1,7 +1,9 @@
 package com.ktu.galeriara
 
 import com.ktu.galeriara.nlp.TurkishTextProcessor
+import com.ktu.galeriara.nlp.TurkishToVisualEnglish
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -29,5 +31,20 @@ class TurkishTextProcessorTest {
         assertTrue("sahil" in parsed.expandedTerms)
         assertTrue("turuncu" in parsed.colorHints)
         assertTrue("goster" !in parsed.normalizedTokens)
+    }
+
+    @Test
+    fun `visual prompt bridge translates turkish visual concepts and avoids indirect season bias`() {
+        val beachPlan = TurkishToVisualEnglish.buildPromptPlan("sahil")
+        assertTrue(beachPlan.positivePrompts.any { it.contains("beach") && it.contains("ocean") })
+        assertFalse(beachPlan.isDocumentOrTextQuery)
+        assertTrue(beachPlan.explicitSeasonHints.isEmpty())
+
+        val catPlan = TurkishToVisualEnglish.buildPromptPlan("kediler")
+        assertTrue(catPlan.positivePrompts.any { it.contains("cat") })
+        assertFalse(catPlan.isDocumentOrTextQuery)
+
+        val docPlan = TurkishToVisualEnglish.buildPromptPlan("ekran görüntüsü")
+        assertTrue(docPlan.isDocumentOrTextQuery)
     }
 }

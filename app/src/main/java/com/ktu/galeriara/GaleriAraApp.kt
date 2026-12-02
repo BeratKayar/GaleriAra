@@ -31,7 +31,8 @@ class GaleriAraApp : Application() {
         modelDownloadManager = ModelDownloadManager(this, neuralEngine)
         galleryIndexer = GalleryIndexer(this, database.photoIndexDao(), neuralEngine, vectorCache)
         searchEngine = TurkishSearchEngine(
-            textEmbedder = { prompt -> neuralEngine.encodeText(prompt) }
+            textEmbedder = { prompt -> neuralEngine.encodeText(prompt) },
+            negativeUiTextEmbedder = { neuralEngine.getUiTextNegativeEmbedding() }
         )
     }
 }
