@@ -1,0 +1,597 @@
+package com.ktu.galeriara.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Collections
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil3.compose.AsyncImage
+import com.ktu.galeriara.search.SearchResult
+import com.ktu.galeriara.ui.MainUiState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private val SAMPLE_PROMPTS = listOf(
+    "sahilde gün batımı",
+    "gece yıldızlı gökyüzü",
+    "yeşil orman ve dağlar",
+    "karlı kış dağı",
+    "kırmızı araba",
+    "masada sıcak kahve",
+    "mavi deniz tekne",
+    "mor lavanta çiçeği",
+    "siyah beyaz şehir",
+    "gece kamp ateşi"
+)
+
+@Composable
+fun SearchScreen(
+    state: MainUiState,
+    onQueryChange: (String) -> Unit,
+    onClearQuery: () -> Unit,
+    onRequestIndexGallery: () -> Unit,
+    onLoadDemoGallery: () -> Unit,
+    onSelectResult: (SearchResult?) -> Unit,
+    onDismissBanner: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp)
+    ) {
+        Spacer(Modifier.height(10.dp))
+
+        // Üst başlık + aktif motor rozeti
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "GaleriAra",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "${state.allPhotosCount} ön-indekslenmiş fotoğraf • ML Kit bağımsız",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                IconButton(
+                    onClick = onRequestIndexGallery,
+                    enabled = !state.indexing.isRunning
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Galeriyi İndeksle"
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Türkçe doğal dil istem arama kutusu
+        OutlinedTextField(
+            value = state.query,
+            onValueChange = onQueryChange,
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            shape = RoundedCornerShape(16.dp),
+            placeholder = {
+                Text(
+                    text = "Türkçe istem yazın: örn. sahilde gün batımı...",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            leadingIcon = {
+                Icon(Icons.Rounded.Search, contentDescription = null)
+            },
+            trailingIcon = {
+                if (state.query.isNotEmpty()) {
+                    IconButton(onClick = onClearQuery) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Temizle")
+                    }
+                }
+            },
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+            )
+        )
+
+        Spacer(Modifier.height(8.dp))
+
+        // Hızlı Türkçe örnek istem çipleri
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(vertical = 2.dp)
+        ) {
+            items(SAMPLE_PROMPTS) { prompt ->
+                AssistChip(
+                    onClick = { onQueryChange(prompt) },
+                    label = { Text(prompt, style = MaterialTheme.typography.labelMedium) }
+                )
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        // Canlı indeksleme ilerleme göstergesi
+        AnimatedVisibility(visible = state.indexing.isRunning) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                )
+            ) {
+                Column(Modifier.padding(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Ön-indeksleme sürüyor (${state.indexing.processed}/${state.indexing.total})",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (state.indexing.usedNeuralModel) "SigLIP 2" else "Hızlı İndeks",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    val frac = if (state.indexing.total > 0) {
+                        state.indexing.processed.toFloat() / state.indexing.total.toFloat()
+                    } else 0f
+                    LinearProgressIndicator(
+                        progress = { frac.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                    )
+                    if (state.indexing.currentFileName.isNotEmpty()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = state.indexing.currentFileName,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        // Bilgilendirme mesajı
+        AnimatedVisibility(visible = state.statusBanner != null) {
+            state.statusBanner?.let { msg ->
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = msg,
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        IconButton(onClick = onDismissBanner, modifier = Modifier.size(24.dp)) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "Kapat",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Arama metrik şeridi
+        if (state.allPhotosCount > 0) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = if (state.isNeuralModelReady) Icons.Rounded.AutoAwesome else Icons.Rounded.Memory,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (state.query.isBlank()) {
+                            "Tüm indekslenmiş fotoğraflar (${state.results.size})"
+                        } else {
+                            "${state.results.size} eşleşme bulundu"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+
+                if (state.query.isNotBlank()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.Speed,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = String.format(Locale.US, "%.2f ms", state.lastLatencyMs),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.secondary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+
+        // Ana içerik: Boş durum veya Fotoğraf Izgarası
+        when {
+            state.allPhotosCount == 0 && !state.indexing.isRunning -> {
+                EmptyIndexPlaceholder(
+                    onRequestIndexGallery = onRequestIndexGallery,
+                    onLoadDemoGallery = onLoadDemoGallery
+                )
+            }
+            state.results.isEmpty() && state.query.isNotBlank() -> {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "\"${state.query}\" için eşleşme bulunamadı",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Farklı Türkçe kavramlar deneyin veya Model sekmesinden SigLIP 2 Nöral motorunu aktifleştirin.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            else -> {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    contentPadding = PaddingValues(bottom = 16.dp)
+                ) {
+                    items(state.results, key = { it.photo.id }) { item ->
+                        PhotoGridCard(
+                            result = item,
+                            showScore = state.query.isNotBlank(),
+                            onClick = { onSelectResult(item) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // Seçilen fotoğrafın ön-indeks detay penceresi
+    state.selectedResult?.let { selected ->
+        PhotoDetailDialog(
+            result = selected,
+            showScore = state.query.isNotBlank(),
+            onDismiss = { onSelectResult(null) }
+        )
+    }
+}
+
+@Composable
+private fun EmptyIndexPlaceholder(
+    onRequestIndexGallery: () -> Unit,
+    onLoadDemoGallery: () -> Unit
+) {
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center
+    ) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+            )
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Collections,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(52.dp)
+                )
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = "Ön-İndeks Henüz Oluşturulmadı",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Fotoğraflar bir kez analiz edilerek Türkçe arama indeksine kaydedilir. Sonrasında arama sırasında ML Kit olmadan anlık sorgu yapılır.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(18.dp))
+                Button(
+                    onClick = onRequestIndexGallery,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Cihaz Galerisini İndeksle")
+                }
+                Spacer(Modifier.height(8.dp))
+                FilledTonalButton(
+                    onClick = onLoadDemoGallery,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Demo Galeri Yükle (12 Örnek Sahne)")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhotoGridCard(
+    result: SearchResult,
+    showScore: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .aspectRatio(1f)
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .clickable(onClick = onClick)
+    ) {
+        AsyncImage(
+            model = result.photo.contentUri,
+            contentDescription = result.photo.displayName,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+
+        // Alt gradyan etiket bandı
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomCenter)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))
+                    )
+                )
+                .padding(horizontal = 6.dp, vertical = 5.dp)
+        ) {
+            val subtitle = if (showScore && result.matchedReasons.isNotEmpty()) {
+                result.matchedReasons.joinToString(" • ")
+            } else {
+                result.photo.dominantColorsTr.split(",").take(2).joinToString(" • ") { it.trim() }
+            }
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        // Sağ üstte benzerlik yüzdesi rozeti
+        if (showScore) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp),
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = 0.72f)
+            ) {
+                Text(
+                    text = "%${result.scorePercent}",
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF5EEAD4),
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhotoDetailDialog(
+    result: SearchResult,
+    showScore: Boolean,
+    onDismiss: () -> Unit
+) {
+    val photo = result.photo
+    val dateFmt = SimpleDateFormat("dd MMMM yyyy, HH:mm", Locale.forLanguageTag("tr-TR"))
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .clip(RoundedCornerShape(22.dp)),
+            tonalElevation = 6.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = photo.displayName,
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Kapat")
+                    }
+                }
+
+                AsyncImage(
+                    model = photo.contentUri,
+                    contentDescription = photo.displayName,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(260.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.Black.copy(alpha = 0.15f))
+                )
+
+                Spacer(Modifier.height(12.dp))
+
+                if (showScore) {
+                    Text(
+                        text = "Eşleşme Skoru: %${result.scorePercent} (${result.matchedReasons.joinToString(", ").ifEmpty { "anlamsal benzerlik" }})",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+
+                DetailRow("Albüm / Klasör", photo.bucketName)
+                DetailRow("Tarih", if (photo.dateTakenMillis > 0) dateFmt.format(Date(photo.dateTakenMillis)) else "-")
+                DetailRow("Çözünürlük", "${photo.width} × ${photo.height} px")
+                DetailRow("Baskın Türkçe Renkler", photo.dominantColorsTr.ifBlank { "-" })
+                DetailRow("Ön-İndeks Sahne Etiketleri", photo.sceneTagsTr.ifBlank { "-" })
+                DetailRow("Zaman & Mevsim İndeksi", photo.timeAndSeasonTr.ifBlank { "-" })
+                DetailRow(
+                    "Vektör Gömme Durumu",
+                    if (photo.indexedWithNeural) {
+                        "768-dim SigLIP 2 ONNX + 32-dim Görsel İmza"
+                    } else {
+                        "32-dim Görsel İmza + Türkçe Anlamsal İndeks"
+                    }
+                )
+
+                Spacer(Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Kapat")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailRow(label: String, value: String) {
+    Column(modifier = Modifier.padding(vertical = 3.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium
+        )
+    }
+}

@@ -1,0 +1,127 @@
+package com.ktu.galeriara
+
+import com.ktu.galeriara.data.db.FloatVectorCodec
+import com.ktu.galeriara.data.db.PhotoIndexEntity
+import com.ktu.galeriara.nlp.TurkishTextProcessor
+import com.ktu.galeriara.search.SearchEngineMode
+import com.ktu.galeriara.search.TurkishSearchEngine
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TurkishSearchEngineTest {
+
+    private fun samplePhoto(
+        id: String,
+        name: String,
+        album: String,
+        colors: String,
+        scenes: String,
+        timeSeason: String,
+        neuralVec: FloatArray? = null
+    ): PhotoIndexEntity {
+        val searchable = TurkishTextProcessor.buildSearchableDocument(name, album, colors, scenes, timeSeason)
+        return PhotoIndexEntity(
+            id = id,
+            contentUri = "file:///demo/$name",
+            displayName = name,
+            bucketName = album,
+            dateTakenMillis = 1_750_000_000_000L,
+            dateModifiedSeconds = 1_750_000_000L,
+            width = 640,
+            height = 480,
+            dominantColorsTr = colors,
+            sceneTagsTr = scenes,
+            timeAndSeasonTr = timeSeason,
+            searchableText = searchable,
+            visualSignature = FloatVectorCodec.encode(FloatArray(32) { 0.1f }),
+            neuralEmbedding = neuralVec?.let { FloatVectorCodec.encode(FloatVectorCodec.l2Normalize(it)) },
+            indexedWithNeural = neuralVec != null,
+            indexedAtMillis = 1_750_000_000_000L,
+            isDemo = true
+        )
+    }
+
+    @Test
+    fun `float vector codec roundtrip and cosine similarity are accurate`() {
+        val original = FloatVectorCodec.l2Normalize(floatArrayOf(3f, 4f, 0f))
+        val decoded = FloatVectorCodec.decode(FloatVectorCodec.encode(original))
+        assertEquals(3, decoded.size)
+        assertEquals(0.6f, decoded[0], 1e-5f)
+        assertEquals(0.8f, decoded[1], 1e-5f)
+        assertEquals(1.0f, FloatVectorCodec.cosineSimilarityNormalized(original, decoded), 1e-5f)
+    }
+
+    @Test
+    fun `preindexed turkish search ranks sunset photo first even without turkish diacritics`() {
+        val photos = listOf(
+            samplePhoto(
+                id = "1",
+                name = "sahilde_gun_batimi.jpg",
+                album = "Yaz Tatili",
+                colors = "turuncu, sarı, mavi",
+                scenes = "gün batımı, günbatımı, akşam, sahil, deniz",
+                timeSeason = "2026, temmuz, yaz, akşam"
+            ),
+            samplePhoto(
+                id = "2",
+                name = "karli_kis_dagi.jpg",
+                album = "Kış Tatili",
+                colors = "beyaz, mavi, gri",
+                scenes = "kar, karlı, kış, dağ, soğuk",
+                timeSeason = "2026, ocak, kış, öğle"
+            ),
+            samplePhoto(
+                id = "3",
+                name = "masada_sicak_kahve.jpg",
+                album = "Kafe",
+                colors = "kahverengi, beyaz",
+                scenes = "sıcak iç mekan, kahve, fincan",
+                timeSeason = "2026, ekim, sonbahar, sabah"
+            )
+        )
+
+        val engine = TurkishSearchEngine()
+
+        val sunsetRes = engine.search("gun batimi sahil", photos)
+        assertTrue(sunsetRes.results.isNotEmpty())
+        assertEquals("1", sunsetRes.results.first().photo.id)
+        assertEquals(SearchEngineMode.TURKISH_PREINDEX, sunsetRes.engineMode)
+
+        val snowRes = engine.search("karlı kış dağı", photos)
+        assertTrue(snowRes.results.isNotEmpty())
+        assertEquals("2", snowRes.results.first().photo.id)
+    }
+
+    @Test
+    fun `hybrid neural mode uses cosine similarity over precomputed embeddings`() {
+        val photos = listOf(
+            samplePhoto(
+                id = "cat",
+                name = "IMG_001.jpg",
+                album = "Kamera",
+                colors = "gri, beyaz",
+                scenes = "gündüz",
+                timeSeason = "2026, mayıs, ilkbahar, öğle",
+                neuralVec = floatArrayOf(1f, 0f, 0f, 0f)
+            ),
+            samplePhoto(
+                id = "car",
+                name = "IMG_002.jpg",
+                album = "Kamera",
+                colors = "gri, beyaz",
+                scenes = "gündüz",
+                timeSeason = "2026, mayıs, ilkbahar, öğle",
+                neuralVec = floatArrayOf(0f, 1f, 0f, 0f)
+            )
+        )
+
+        val engine = TurkishSearchEngine(
+            textEmbedder = { _ -> FloatVectorCodec.l2Normalize(floatArrayOf(0.98f, 0.05f, 0f, 0f)) }
+        )
+        val res = engine.search("uyuyan sevimli kedi", photos)
+        assertEquals(SearchEngineMode.HYBRID_SIGLIP2, res.engineMode)
+        assertEquals("cat", res.results.first().photo.id)
+        assertTrue(res.results.first().scorePercent > 70)
+    }
+}
