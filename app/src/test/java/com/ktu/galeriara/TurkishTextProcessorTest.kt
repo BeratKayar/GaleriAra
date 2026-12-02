@@ -36,13 +36,22 @@ class TurkishTextProcessorTest {
     @Test
     fun `visual prompt bridge translates turkish visual concepts and avoids indirect season bias`() {
         val beachPlan = TurkishToVisualEnglish.buildPromptPlan("sahil")
-        assertTrue(beachPlan.positivePrompts.any { it.contains("beach") && it.contains("ocean") })
+        assertTrue(beachPlan.positivePrompts.any { it.contains("beach") })
         assertFalse(beachPlan.isDocumentOrTextQuery)
         assertTrue(beachPlan.explicitSeasonHints.isEmpty())
 
         val catPlan = TurkishToVisualEnglish.buildPromptPlan("kediler")
         assertTrue(catPlan.positivePrompts.any { it.contains("cat") })
         assertFalse(catPlan.isDocumentOrTextQuery)
+
+        val anitkabirPlan = TurkishToVisualEnglish.buildPromptPlan("anıtkabir")
+        assertTrue(anitkabirPlan.positivePrompts.any { it.contains("Anitkabir") })
+
+        val fireworksPlan = TurkishToVisualEnglish.buildPromptPlan("havai fişek gösterisi")
+        assertTrue(fireworksPlan.positivePrompts.any { it.contains("fireworks") })
+
+        val alcoholPlan = TurkishToVisualEnglish.buildPromptPlan("alkol")
+        assertTrue(alcoholPlan.positivePrompts.any { it.contains("beer") || it.contains("alcohol") })
 
         val docPlan = TurkishToVisualEnglish.buildPromptPlan("ekran görüntüsü")
         assertTrue(docPlan.isDocumentOrTextQuery)

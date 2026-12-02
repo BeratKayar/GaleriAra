@@ -33,10 +33,9 @@ data class SearchResponse(
  * Ön-indekslenmiş yerel kayıtlar ve RAM'deki 768 boyutlu SigLIP 2 vektör önbelleği
  * üzerinde çalışan Türkçe arama motoru.
  *
- * - Görsel aramalarda (belge/ekran görüntüsü aranmıyorsa) negatif UI/metin/logo vektörüyle
- *   karşıtsal (contrastive) temizleme uygular.
- * - Dolaylı eş anlamlılardan gelen yapay mevsim/zaman bonuslarını vermez (yalnızca kullanıcının
- *   doğrudan yazdığı mevsim/zaman/albüm kelimelerini dikkate alır).
+ * - Her istemin kendi galeri dağılımına (mean, std) göre Z-skoru + artış payı (excess)
+ *   tabanlı kalibrasyon uygular; böylece hem bariz nesneler (%85–%98) hak ettiği puanı alır
+ *   hem de daha fazla gerçek eşleşme (kedi, doğa, çiçek) yakalanırken gürültü elenir.
  */
 class TurkishSearchEngine(
     private val textEmbedder: ((String) -> FloatArray?)? = null,
@@ -47,7 +46,7 @@ class TurkishSearchEngine(
         rawQuery: String,
         indexedPhotos: List<PhotoHeader>,
         neuralVectors: Map<String, FloatArray> = emptyMap(),
-        maxResults: Int = 80
+        maxResults: Int = 100
     ): SearchResponse {
         val startNs = System.nanoTime()
         val trimmed = rawQuery.trim()
@@ -112,7 +111,6 @@ class TurkishSearchEngine(
             null
         }
 
-        // Her fotoğraf için karşıtsal temizlenmiş etkin kosinüs skoru hesapla
         val candidates = ArrayList<Triple<PhotoHeader, Float, Float>>(neuralVectors.size)
         var sum = 0.0
         var sumSq = 0.0
@@ -122,16 +120,16 @@ class TurkishSearchEngine(
             val vec = neuralVectors[photo.id] ?: continue
             val rawCos = FloatVectorCodec.cosineSimilarityNormalized(queryEmbedding, vec)
 
-            // Görsel aramada ekran görüntüsü / metin belgesi / logo ise net biçimde bastır
+            // Görsel aramada ekran görüntüsü / sohbet / logo / belgeyi net biçimde bastır
             var penalty = 0f
             if (negUiVec != null) {
                 val uiCos = FloatVectorCodec.cosineSimilarityNormalized(negUiVec, vec)
-                if (uiCos > 0.075f) {
-                    penalty += (uiCos - 0.075f) * 0.55f
+                if (uiCos > 0.072f) {
+                    penalty += (uiCos - 0.072f) * 0.62f
                 }
                 val bucketFold = TurkishTextProcessor.foldTurkish(photo.bucketName)
                 if (bucketFold.contains("screenshot") || bucketFold.contains("ekran")) {
-                    penalty += 0.018f
+                    penalty += 0.020f
                 }
             }
 
@@ -158,20 +156,38 @@ class TurkishSearchEngine(
         val variance = ((sumSq / n) - mean * mean).coerceAtLeast(1e-6)
         val std = sqrt(variance).toFloat()
 
-        // Gerçek yüksek-güven eşiği: zayıf gürültü kuyruğunu kes
-        val minEffectiveFloor = if (candidates.size >= 15) {
-            maxOf(0.088f, mean + 1.55f * std, maxEff * 0.68f)
+        // Gerçek telefon (5.673 fotoğraf) logcat verilerine göre kalibreli çift kapı:
+        // 1) Küçük/yarım gürültü sorgularda (ör. "b", "tr", "köp") max-mean < 0.032 olur -> elenir.
+        // 2) Gerçek görsel sorgularda (mean ~ 0.036-0.052, std ~ 0.013-0.018):
+        //    z >= 2.05 ve delta >= 0.030 kapısı sayesinde daha fazla gerçek kedi/doğa/çiçek
+        //    yakalanırken gürültü tamamen dışarıda kalır.
+        val useStatsGate = candidates.size >= 15
+        val minEffectiveFloor = if (useStatsGate) {
+            maxOf(0.068f, mean + 0.030f, mean + 2.05f * std)
         } else {
-            maxOf(0.088f, maxEff * 0.55f)
+            maxOf(0.085f, maxEff * 0.55f)
         }
 
         val scored = ArrayList<SearchResult>()
 
-        for ((photo, rawCos, effCos) in candidates) {
+        for ((photo, _, effCos) in candidates) {
             if (effCos < minEffectiveFloor) continue
 
-            val sigProb = siglipSigmoidProbability(effCos)
-            val pct = (sigProb * 100f).toInt().coerceIn(10, 99)
+            val displayPct = if (useStatsGate) {
+                val z = (effCos - mean) / std.coerceAtLeast(0.008f)
+                val delta = (effCos - mean).coerceAtLeast(0f)
+                // Z-skoru + mutlak artış payı birlikte değerlendirilir:
+                //   z=2.1, delta=0.032 -> ~%42 (ikincil gerçek eşleşme)
+                //   z=3.2, delta=0.048 -> ~%74 (net eşleşme)
+                //   z=4.5+, delta=0.068+ -> %92-%98 (bariz köpek / kedi / doğa / günbatımı!)
+                val combinedEvidence = 0.65 * z + 0.35 * (delta / 0.015)
+                val prob = 1.0 / (1.0 + exp(-(combinedEvidence - 2.35) * 1.15))
+                (prob * 100.0).toInt().coerceIn(25, 99)
+            } else {
+                val logit = (effCos * 92.0 - 9.2)
+                val prob = 1.0 / (1.0 + exp(-logit))
+                (prob * 100.0).toInt().coerceIn(25, 99)
+            }
 
             // Yalnızca kullanıcının AÇIKÇA yazdığı mevsim/zaman/albüm kelimelerine ufak bağlam bonusu
             val timeAlbumTokens = TurkishTextProcessor.tokenizeFolded(
@@ -200,7 +216,7 @@ class TurkishSearchEngine(
             scored.add(
                 SearchResult(
                     photo = photo,
-                    scorePercent = pct,
+                    scorePercent = displayPct,
                     rawScore = effCos + tieBreak,
                     matchedReasons = reasons.distinct().take(3)
                 )
@@ -228,13 +244,6 @@ class TurkishSearchEngine(
             engineMode = SearchEngineMode.SIGLIP2_NEURAL,
             totalSearched = candidates.size
         )
-    }
-
-    private fun siglipSigmoidProbability(effCos: Float): Float {
-        // İngilizce görsel şablon ortalaması için kalibreli SigLIP 2 sigmoidi:
-        // effCos=0.09 -> %20 | 0.11 -> %60 | 0.13 -> %89 | 0.15 -> %98
-        val logit = (effCos * SIGLIP_LOGIT_SCALE + SIGLIP_LOGIT_BIAS).toDouble()
-        return (1.0 / (1.0 + exp(-logit))).toFloat()
     }
 
     private fun searchLexicalPreIndex(
@@ -347,7 +356,5 @@ class TurkishSearchEngine(
 
     companion object {
         private const val TAG = "GaleriAra.Search"
-        private const val SIGLIP_LOGIT_SCALE = 92.0f
-        private const val SIGLIP_LOGIT_BIAS = -9.7f
     }
 }

@@ -462,8 +462,8 @@ fun SearchScreen(
             else -> {
                 val gridState = rememberLazyGridState()
                 val topResultKey = state.results.firstOrNull()?.photo?.id
-                LaunchedEffect(state.query, topResultKey) {
-                    gridState.scrollToItem(0)
+                LaunchedEffect(state.query, topResultKey, state.results.size) {
+                    gridState.scrollToItem(0, 0)
                 }
                 LazyVerticalGrid(
                     state = gridState,
