@@ -4,7 +4,8 @@ data class VisualPromptPlan(
     val positivePrompts: List<String>,
     val isDocumentOrTextQuery: Boolean,
     val explicitSeasonHints: Set<String>,
-    val explicitTimeHints: Set<String>
+    val explicitTimeHints: Set<String>,
+    val wasTranslated: Boolean = true
 )
 
 /**
@@ -57,7 +58,13 @@ object TurkishToVisualEnglish {
         "kopek yavrusu" to listOf("a cute puppy", "baby dog"),
         "gunes gozlugu" to listOf("person wearing sunglasses", "sunglasses"),
         "futbol maci" to listOf("football soccer match", "soccer stadium"),
+        "hali saha" to listOf("astroturf outdoor mini soccer field with players", "artificial turf football pitch"),
         "basketbol maci" to listOf("basketball game", "basketball court"),
+        "dugun pastasi" to listOf("wedding cake", "tiered celebration cake"),
+        "turk bayragi" to listOf("red Turkish flag with white crescent and star", "Turkish national flag"),
+        "kardan adam" to listOf("a snowman in the snow"),
+        "cay bardagi" to listOf("Turkish glass of tea", "tulip glass of black tea"),
+        "yuzme havuzu" to listOf("a swimming pool with blue water"),
         "yemek masasi" to listOf("dining table with food", "table full of food dishes"),
         "deniz kenari" to listOf("seaside beach and sea", "ocean coastline"),
         "mavi deniz" to listOf("blue sea water", "deep blue ocean"),
@@ -101,6 +108,14 @@ object TurkishToVisualEnglish {
         "fil" to listOf("an elephant"),
         "bocek" to listOf("an insect"),
         "yilan" to listOf("a snake"),
+        "penguen" to listOf("a penguin bird"),
+        "yunus" to listOf("a dolphin"),
+        "balina" to listOf("a whale"),
+        "zurafa" to listOf("a giraffe"),
+        "zebra" to listOf("a zebra"),
+        "kanguru" to listOf("a kangaroo"),
+        "baykus" to listOf("an owl"),
+        "kartal" to listOf("an eagle"),
 
         // Doğa, deniz, manzara, hava
         "sahil" to listOf("a beach and sea", "sandy ocean coastline"),
@@ -272,6 +287,12 @@ object TurkishToVisualEnglish {
         "kayak" to listOf("skiing on snow"),
         "futbol" to listOf("football soccer"),
         "basketbol" to listOf("basketball"),
+        "voleybol" to listOf("volleyball game"),
+        "tenis" to listOf("tennis court match"),
+        "satranc" to listOf("a chessboard with chess pieces", "playing chess game"),
+        "tavla" to listOf("a backgammon board game"),
+        "astronot" to listOf("an astronaut in spacesuit"),
+        "mangal" to listOf("barbecue grill with meat and fire"),
 
         // Yiyecek & İçecek & Alkol
         "alkol" to listOf("beer bottle or alcoholic beverage", "glass of alcohol wine or beer"),
@@ -307,6 +328,13 @@ object TurkishToVisualEnglish {
         "baklava" to listOf("baklava pastry"),
         "meyve" to listOf("fresh fruit"),
         "elma" to listOf("an apple"),
+        "karpuz" to listOf("a red watermelon fruit", "sliced watermelon"),
+        "kavun" to listOf("a melon fruit"),
+        "cilek" to listOf("red strawberries"),
+        "muz" to listOf("yellow bananas"),
+        "portakal" to listOf("orange citrus fruit"),
+        "uzum" to listOf("grapes fruit"),
+        "kiraz" to listOf("red cherries"),
         "ekmek" to listOf("bread"),
         "simit" to listOf("sesame bagel simit"),
         "icecek" to listOf("a beverage drink"),
@@ -468,7 +496,8 @@ object TurkishToVisualEnglish {
             positivePrompts = prompts.toList(),
             isDocumentOrTextQuery = isDocOrText,
             explicitSeasonHints = explicitSeasons,
-            explicitTimeHints = explicitTimes
+            explicitTimeHints = explicitTimes,
+            wasTranslated = translatedHits > 0
         )
     }
 }

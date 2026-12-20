@@ -144,4 +144,31 @@ class TurkishSearchEngineTest {
         val noMatchRes = unrelatedEngine.search("kedi", photos, vectors)
         assertEquals(0, noMatchRes.results.size)
     }
+
+    @Test
+    fun `large gallery with only mild tail noise returns zero results via peak confidence gate`() {
+        val photos = (1..25).map { idx ->
+            sampleHeader(
+                id = "p$idx",
+                name = "IMG_$idx.jpg",
+                album = "Kamera",
+                colors = "gri",
+                scenes = "gündüz",
+                timeSeason = "2026, aralık, kış",
+                indexedWithNeural = true
+            )
+        }
+        // Sorgu vektörü [1, 0, 0, 0]; fotoğrafların kosinüsü 0.03..0.072 arasında (gerçek eşleşme yok)
+        val vectors = photos.associate { p ->
+            val idx = p.id.removePrefix("p").toInt()
+            val cos = if (idx == 25) 0.075f else 0.035f + (idx % 5) * 0.004f
+            val rest = kotlin.math.sqrt(1f - cos * cos)
+            p.id to floatArrayOf(cos, rest, 0f, 0f)
+        }
+        val engine = TurkishSearchEngine(
+            textEmbedder = { _ -> floatArrayOf(1f, 0f, 0f, 0f) }
+        )
+        val res = engine.search("satranç", photos, vectors)
+        assertEquals(0, res.results.size)
+    }
 }

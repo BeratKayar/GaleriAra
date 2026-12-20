@@ -55,5 +55,17 @@ class TurkishTextProcessorTest {
 
         val docPlan = TurkishToVisualEnglish.buildPromptPlan("ekran görüntüsü")
         assertTrue(docPlan.isDocumentOrTextQuery)
+
+        val pitchPlan = TurkishToVisualEnglish.buildPromptPlan("halı saha")
+        assertTrue(pitchPlan.wasTranslated)
+        assertTrue(pitchPlan.positivePrompts.any { it.contains("soccer") || it.contains("football") })
+
+        val chessPlan = TurkishToVisualEnglish.buildPromptPlan("satranç")
+        assertTrue(chessPlan.wasTranslated)
+        assertTrue(chessPlan.positivePrompts.any { it.contains("chess") })
+
+        val melonPlan = TurkishToVisualEnglish.buildPromptPlan("karpuz")
+        assertTrue(melonPlan.wasTranslated)
+        assertTrue(melonPlan.positivePrompts.any { it.contains("watermelon") })
     }
 }

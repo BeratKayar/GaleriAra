@@ -121,11 +121,14 @@ class TurkishSearchEngine(
             val rawCos = FloatVectorCodec.cosineSimilarityNormalized(queryEmbedding, vec)
 
             // Görsel aramada ekran görüntüsü / sohbet / logo / belgeyi net biçimde bastır
+            // (Sözlük dışı ham Türkçe fallback sorgularda Türkçe metin/tabela sapmasını ekstra bastır)
             var penalty = 0f
             if (negUiVec != null) {
                 val uiCos = FloatVectorCodec.cosineSimilarityNormalized(negUiVec, vec)
-                if (uiCos > 0.072f) {
-                    penalty += (uiCos - 0.072f) * 0.62f
+                val uiThreshold = if (plan.wasTranslated) 0.072f else 0.062f
+                val uiSlope = if (plan.wasTranslated) 0.62f else 0.78f
+                if (uiCos > uiThreshold) {
+                    penalty += (uiCos - uiThreshold) * uiSlope
                 }
                 val bucketFold = TurkishTextProcessor.foldTurkish(photo.bucketName)
                 if (bucketFold.contains("screenshot") || bucketFold.contains("ekran")) {
@@ -156,14 +159,30 @@ class TurkishSearchEngine(
         val variance = ((sumSq / n) - mean * mean).coerceAtLeast(1e-6)
         val std = sqrt(variance).toFloat()
 
-        // Gerçek telefon (5.673 fotoğraf) logcat verilerine göre kalibreli çift kapı:
-        // 1) Küçük/yarım gürültü sorgularda (ör. "b", "tr", "köp") max-mean < 0.032 olur -> elenir.
-        // 2) Gerçek görsel sorgularda (mean ~ 0.036-0.052, std ~ 0.013-0.018):
-        //    z >= 2.05 ve delta >= 0.030 kapısı sayesinde daha fazla gerçek kedi/doğa/çiçek
-        //    yakalanırken gürültü tamamen dışarıda kalır.
+        // Gerçek telefon (5.719 fotoğraf) kalibrasyonlu çift kapı + tepe güven doğrulaması:
+        // 1) Galeride hiç olmayan nesnelerde (ör. "satranç" %43-%47 kuyruk gürültüsü) en iyi tek
+        //    fotoğraf bile tepe güven kapısını (z >= 2.55, eff >= 0.082) geçemez -> 0 sonuç döner.
+        // 2) Gerçek görsel eşleşmelerde z >= 2.35 ve delta >= 0.034 kapısı alakasız kuyrukları
+        //    temizlerken gerçek kedi/araba/halı saha/gün batımı eşleşmelerini korur.
         val useStatsGate = candidates.size >= 15
+        val peakGate = if (useStatsGate) {
+            maxOf(0.082f, mean + 0.038f, mean + 2.55f * std)
+        } else {
+            0.085f
+        }
+        if (useStatsGate && maxEff < peakGate) {
+            val latencyMs = (System.nanoTime() - startNs) / 1_000_000.0
+            return SearchResponse(
+                query = trimmed,
+                results = emptyList(),
+                latencyMs = latencyMs,
+                engineMode = SearchEngineMode.SIGLIP2_NEURAL,
+                totalSearched = candidates.size
+            )
+        }
+
         val minEffectiveFloor = if (useStatsGate) {
-            maxOf(0.068f, mean + 0.030f, mean + 2.05f * std)
+            maxOf(0.074f, mean + 0.034f, mean + 2.35f * std)
         } else {
             maxOf(0.085f, maxEff * 0.55f)
         }
