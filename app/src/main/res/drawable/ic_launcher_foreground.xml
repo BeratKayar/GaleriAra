@@ -3,28 +3,25 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Kamera / galeri çerçevesi -->
+    <!-- Ters çevrilmiş (koyu) polaroid galeri çerçevesi -->
     <path
-        android:fillColor="#2DD4BF"
-        android:pathData="M30,34 C30,30.7 32.7,28 36,28 L64,28 C67.3,28 70,30.7 70,34 L70,62 C70,65.3 67.3,68 64,68 L36,68 C32.7,68 30,65.3 30,62 Z" />
+        android:fillColor="#1E1E22"
+        android:strokeColor="#2E2E34"
+        android:strokeWidth="1.1"
+        android:pathData="M33,27 L75,27 C78.3,27 81,29.7 81,33 L81,75 C81,78.3 78.3,81 75,81 L33,81 C29.7,81 27,78.3 27,75 L27,33 C27,29.7 29.7,27 33,27 Z" />
+
+    <!-- İç fotoğraf alanı (gerçek galeri mavisinin RGB tersi: canlı turuncu gökyüzü) -->
     <path
-        android:fillColor="#0F172A"
-        android:pathData="M34,36 L66,36 L66,62 L34,62 Z" />
-    <!-- Dağ silüeti -->
+        android:fillColor="#FF6E00"
+        android:pathData="M33.5,31.5 L74.5,31.5 C75.6,31.5 76.5,32.4 76.5,33.5 L76.5,70.5 C76.5,71.6 75.6,72.5 74.5,72.5 L33.5,72.5 C32.4,72.5 31.5,71.6 31.5,70.5 L31.5,33.5 C31.5,32.4 32.4,31.5 33.5,31.5 Z" />
+
+    <!-- Sağ orta basamak bloğu (orta mavi tonun tersi: koyu amber) -->
     <path
-        android:fillColor="#5EEAD4"
-        android:pathData="M36,60 L46,47 L53,55 L58,50 L64,60 Z" />
-    <!-- Güneş -->
+        android:fillColor="#B24600"
+        android:pathData="M58,44 L76.5,44 L76.5,70.5 C76.5,71.6 75.6,72.5 74.5,72.5 L58,72.5 Z" />
+
+    <!-- Sol sütun ve ön basamak silüeti (açık mavi tonun tersi: derin kahve-amber) -->
     <path
-        android:fillColor="#FBBF24"
-        android:pathData="M58,43 m-3.5,0 a3.5,3.5 0 1,0 7,0 a3.5,3.5 0 1,0 -7,0" />
-    <!-- Büyüteç halkası ve sapı -->
-    <path
-        android:fillColor="#F8FAFC"
-        android:pathData="M65,57 C59.5,57 55,61.5 55,67 C55,72.5 59.5,77 65,77 C70.5,77 75,72.5 75,67 C75,61.5 70.5,57 65,57 Z M65,61 C68.3,61 71,63.7 71,67 C71,70.3 68.3,73 65,73 C61.7,73 59,70.3 59,67 C59,63.7 61.7,61 65,61 Z" />
-    <path
-        android:strokeColor="#F8FAFC"
-        android:strokeWidth="4.5"
-        android:strokeLineCap="round"
-        android:pathData="M72.5,74.5 L80,82" />
+        android:fillColor="#632600"
+        android:pathData="M31.5,46 L40,46 L40,37 L49,37 L49,52 L58,52 L58,63 L67,63 L67,56.5 L76.5,56.5 L76.5,70.5 C76.5,71.6 75.6,72.5 74.5,72.5 L33.5,72.5 C32.4,72.5 31.5,71.6 31.5,70.5 Z" />
 </vector>

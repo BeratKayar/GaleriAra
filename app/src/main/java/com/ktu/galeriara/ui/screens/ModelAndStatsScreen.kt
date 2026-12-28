@@ -1,52 +1,72 @@
 package com.ktu.galeriara.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Memory
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ktu.galeriara.ui.IndexLimitOption
 import com.ktu.galeriara.ui.MainUiState
+import com.ktu.galeriara.ui.theme.GalleryAccentBlue
+import com.ktu.galeriara.ui.theme.GalleryBlack
+import com.ktu.galeriara.ui.theme.GalleryCard
+import com.ktu.galeriara.ui.theme.GalleryCardElevated
+import com.ktu.galeriara.ui.theme.GalleryHairline
+import com.ktu.galeriara.ui.theme.GalleryStatusGreen
+import com.ktu.galeriara.ui.theme.GalleryStatusRed
+import com.ktu.galeriara.ui.theme.GalleryTextPrimary
+import com.ktu.galeriara.ui.theme.GalleryTextSecondary
 import java.util.Locale
 
+/**
+ * Yerel HyperOS Ayarlar görünümünde Model, İndeks Kapsamı ve Performans ekranı.
+ */
 @Composable
 fun ModelAndStatsScreen(
     state: MainUiState,
+    onBack: () -> Unit,
     onDownloadModel: () -> Unit,
     onCancelDownload: () -> Unit,
     onDeleteModel: () -> Unit,
     onForceReindex: () -> Unit,
+    onStopIndexing: () -> Unit,
+    onSelectAlbum: (String?) -> Unit,
+    onSelectLimit: (IndexLimitOption) -> Unit,
     onScheduleWorkManager: () -> Unit,
     onLoadDemoGallery: () -> Unit,
     onClearDemoGallery: () -> Unit
@@ -54,268 +74,398 @@ fun ModelAndStatsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .background(GalleryBlack)
+            .statusBarsPadding()
+            .navigationBarsPadding()
     ) {
-        Text(
-            text = "Model & Performans Ölçümü",
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold
-        )
-
-        // 1. SigLIP 2 ONNX Cihaz İçi Nöral Model Kartı
-        Card(
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-            )
+        // Üst başlık çubuğu
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp)
+                .padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(Modifier.padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = if (state.isNeuralModelReady) Icons.Rounded.CheckCircle else Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Column {
-                        Text(
-                            text = "SigLIP 2 Çok Dilli ONNX Motoru",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = if (state.isNeuralModelReady) {
-                                String.format(Locale.US, "Kurulu ve Hazır (%.1f MB)", state.modelDiskSizeMb)
-                            } else {
-                                "İndirilmedi • Şu an Hızlı Türkçe Ön-İndeks aktif"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    text = "Google SigLIP 2 (siglip2-base-patch16-224 INT8 ONNX), Türkçe istemleri doğrudan 768 boyutlu ortak görsel-metin vektör uzayına eşler. Fotoğraflar yalnızca ön-indekslemede kodlanır; arama anında yalnızca kosinüs benzerliği hesaplanır.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+            IconButton(onClick = onBack) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Geri",
+                    tint = GalleryTextPrimary
                 )
-
-                Spacer(Modifier.height(12.dp))
-
-                if (state.modelDownload.isDownloading) {
-                    Text(
-                        text = state.modelDownload.currentFileLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    LinearProgressIndicator(
-                        progress = { state.modelDownload.progressFraction },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = if (state.modelDownload.totalMb > 0f) {
-                            String.format(
-                                Locale.US,
-                                "%.1f MB / %.1f MB (%%%d)",
-                                state.modelDownload.downloadedMb,
-                                state.modelDownload.totalMb,
-                                (state.modelDownload.progressFraction * 100).toInt()
-                            )
-                        } else {
-                            String.format(Locale.US, "%.1f MB indirildi...", state.modelDownload.downloadedMb)
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedButton(onClick = onCancelDownload, modifier = Modifier.fillMaxWidth()) {
-                        Text("İndirmeyi İptal Et")
-                    }
-                } else if (!state.isNeuralModelReady) {
-                    state.modelDownload.errorMessage?.let { err ->
-                        Text(
-                            text = err,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                        Spacer(Modifier.height(8.dp))
-                    }
-                    Button(
-                        onClick = onDownloadModel,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("SigLIP 2 ONNX Modelini İndir")
-                    }
-                } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = onForceReindex,
-                            modifier = Modifier.weight(1f),
-                            enabled = !state.indexing.isRunning
-                        ) {
-                            Text("Kaldığı Yerden İndeksle")
-                        }
-                        OutlinedButton(onClick = onDeleteModel) {
-                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Sil", modifier = Modifier.size(18.dp))
-                        }
-                    }
-                }
             }
+            Text(
+                text = "Ayarlar ve İndeks",
+                color = GalleryTextPrimary,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Medium
+            )
         }
 
-        // 2. Canlı Ön-İndeks ve Performans Ölçümleri Kartı
-        Card(
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-            )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            Column(Modifier.padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Speed, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "Ön-İndeks ve Arama Metrikleri",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+            // 1. Nöral Arama Modeli (SigLIP 2)
+            SettingsGroup(title = "NÖRAL ARAMA MODELİ") {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "SigLIP 2 Çok Dilli ONNX",
+                                color = GalleryTextPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = if (state.isNeuralModelReady) {
+                                    String.format(Locale.US, "Kurulu • %.1f MB", state.modelDiskSizeMb)
+                                } else {
+                                    "İndirilmedi • Hızlı Türkçe indeks aktif"
+                                },
+                                color = if (state.isNeuralModelReady) GalleryStatusGreen else GalleryTextSecondary,
+                                fontSize = 13.sp
+                            )
+                        }
+                        if (state.isNeuralModelReady && !state.modelDownload.isDownloading) {
+                            IconButton(onClick = onDeleteModel) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Modeli sil",
+                                    tint = GalleryStatusRed
+                                )
+                            }
+                        }
+                    }
 
-                Spacer(Modifier.height(10.dp))
-                MetricLine("Aktif Arama Motoru", state.activeEngineMode.labelTr)
-                MetricLine("Toplam İndekslenmiş Fotoğraf", "${state.allPhotosCount} adet")
-                MetricLine("768-dim Nöral Vektörlü Fotoğraf", "${state.neuralIndexedCount} adet")
-                MetricLine(
-                    "Yerel İndeks Veritabanı Boyutu",
-                    String.format(Locale.US, "%.1f KB (Room SQLite)", state.databaseSizeKb)
-                )
-                MetricLine(
-                    "Son İndeksleme Süresi",
-                    if (state.indexing.lastDurationMs > 0) "${state.indexing.lastDurationMs} ms" else "Henüz çalışmadı"
-                )
-                MetricLine(
-                    "Fotoğraf Başına Ort. Analiz",
-                    if (state.indexing.avgMsPerPhoto > 0) {
-                        String.format(Locale.US, "%.1f ms / fotoğraf", state.indexing.avgMsPerPhoto)
-                    } else "-"
-                )
-                val avgSearchMs = if (state.benchmarkLogs.isNotEmpty()) {
-                    state.benchmarkLogs.map { it.latencyMs }.average()
-                } else 0.0
-                MetricLine(
-                    "Ortalama Sorgu Gecikmesi",
-                    if (avgSearchMs > 0) String.format(Locale.US, "%.2f ms", avgSearchMs) else "-"
-                )
-
-                if (state.benchmarkLogs.isNotEmpty()) {
-                    Spacer(Modifier.height(10.dp))
-                    HorizontalDivider()
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = "Son Türkçe Sorgu Ölçümleri",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    state.benchmarkLogs.take(5).forEach { log ->
-                        Row(
+                    if (state.modelDownload.isDownloading) {
+                        Text(
+                            text = state.modelDownload.currentFileLabel,
+                            color = GalleryTextPrimary,
+                            fontSize = 13.sp
+                        )
+                        LinearProgressIndicator(
+                            progress = { state.modelDownload.progressFraction },
+                            color = GalleryAccentBlue,
+                            trackColor = GalleryCardElevated,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                                .height(4.dp)
+                                .clip(CircleShape)
+                        )
+                        Text(
+                            text = if (state.modelDownload.totalMb > 0f) {
+                                String.format(
+                                    Locale.US,
+                                    "%.1f MB / %.1f MB (%%%d)",
+                                    state.modelDownload.downloadedMb,
+                                    state.modelDownload.totalMb,
+                                    (state.modelDownload.progressFraction * 100).toInt()
+                                )
+                            } else {
+                                String.format(Locale.US, "%.1f MB indirildi...", state.modelDownload.downloadedMb)
+                            },
+                            color = GalleryTextSecondary,
+                            fontSize = 12.sp
+                        )
+                        DarkPillButton(
+                            text = "İndirmeyi İptal Et",
+                            onClick = onCancelDownload,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else if (!state.isNeuralModelReady) {
+                        state.modelDownload.errorMessage?.let { err ->
+                            Text(text = err, color = GalleryStatusRed, fontSize = 12.sp)
+                        }
+                        Button(
+                            onClick = onDownloadModel,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = GalleryTextPrimary,
+                                contentColor = GalleryBlack
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(44.dp)
                         ) {
-                            Text(
-                                text = "\"${log.query}\" (${log.resultCount} sonuç)",
-                                style = MaterialTheme.typography.bodySmall
+                            Text("SigLIP 2 Modelini İndir", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            // 2. İndeksleme Kapsamı & Kontrol
+            SettingsGroup(title = "İNDEKSLEME KAPSAMI") {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Fotoğraf Limiti",
+                        color = GalleryTextSecondary,
+                        fontSize = 12.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        IndexLimitOption.entries.forEach { opt ->
+                            SelectablePill(
+                                text = opt.label,
+                                selected = state.selectedLimit == opt,
+                                onClick = { onSelectLimit(opt) }
                             )
-                            Text(
-                                text = String.format(Locale.US, "%.2f ms", log.latencyMs),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Bold
+                        }
+                    }
+
+                    if (state.availableAlbums.isNotEmpty()) {
+                        Text(
+                            text = "Albüm Filtresi",
+                            color = GalleryTextSecondary,
+                            fontSize = 12.sp
+                        )
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(vertical = 2.dp)
+                        ) {
+                            item {
+                                SelectablePill(
+                                    text = "Tüm Albümler",
+                                    selected = state.selectedAlbum == null,
+                                    onClick = { onSelectAlbum(null) }
+                                )
+                            }
+                            items(state.availableAlbums) { album ->
+                                SelectablePill(
+                                    text = "${album.name} (${album.count})",
+                                    selected = state.selectedAlbum == album.name,
+                                    onClick = { onSelectAlbum(album.name) }
+                                )
+                            }
+                        }
+                    }
+
+                    if (state.indexing.isRunning) {
+                        val frac = if (state.indexing.total > 0) {
+                            (state.indexing.processed.toFloat() / state.indexing.total.toFloat()).coerceIn(0f, 1f)
+                        } else 0f
+                        LinearProgressIndicator(
+                            progress = { frac },
+                            color = GalleryAccentBlue,
+                            trackColor = GalleryCardElevated,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(CircleShape)
+                        )
+                        Text(
+                            text = "İşlenen: ${state.indexing.processed} / ${state.indexing.total} (${state.indexing.newlyIndexed} yeni)",
+                            color = GalleryTextSecondary,
+                            fontSize = 12.sp
+                        )
+                        DarkPillButton(
+                            text = "İndekslemeyi Durdur",
+                            textColor = GalleryStatusRed,
+                            onClick = onStopIndexing,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        Button(
+                            onClick = onForceReindex,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = GalleryTextPrimary,
+                                contentColor = GalleryBlack
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(44.dp)
+                        ) {
+                            val scope = state.selectedAlbum ?: "Tümü"
+                            Text("İndeksle ($scope • ${state.selectedLimit.label})", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    DarkPillButton(
+                        text = "Arka Planda İndeksle (WorkManager)",
+                        onClick = onScheduleWorkManager,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            // 3. Performans ve İstatistikler
+            SettingsGroup(title = "PERFORMANS VE İSTATİSTİKLER") {
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    SettingsMetricRow("Arama Motoru", state.activeEngineMode.labelTr)
+                    HorizontalDivider(color = GalleryHairline)
+                    SettingsMetricRow("Toplam İndekslenmiş", "${formatCountTr(state.allPhotosCount)} fotoğraf")
+                    HorizontalDivider(color = GalleryHairline)
+                    SettingsMetricRow("Nöral Vektörlü (768-dim)", "${formatCountTr(state.neuralIndexedCount)} fotoğraf")
+                    HorizontalDivider(color = GalleryHairline)
+                    SettingsMetricRow(
+                        "Veritabanı Boyutu",
+                        String.format(Locale.US, "%.1f KB", state.databaseSizeKb)
+                    )
+                    HorizontalDivider(color = GalleryHairline)
+                    SettingsMetricRow(
+                        "Fotoğraf Başına Analiz",
+                        if (state.indexing.avgMsPerPhoto > 0) {
+                            String.format(Locale.US, "%.1f ms", state.indexing.avgMsPerPhoto)
+                        } else "-"
+                    )
+                    val avgSearchMs = if (state.benchmarkLogs.isNotEmpty()) {
+                        state.benchmarkLogs.map { it.latencyMs }.average()
+                    } else 0.0
+                    HorizontalDivider(color = GalleryHairline)
+                    SettingsMetricRow(
+                        "Ort. Sorgu Gecikmesi",
+                        if (avgSearchMs > 0) String.format(Locale.US, "%.1f ms", avgSearchMs) else "-"
+                    )
+                }
+            }
+
+            if (state.benchmarkLogs.isNotEmpty()) {
+                SettingsGroup(title = "SON ARAMA ÖLÇÜMLERİ") {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                        state.benchmarkLogs.take(5).forEachIndexed { idx, log ->
+                            if (idx > 0) HorizontalDivider(color = GalleryHairline)
+                            SettingsMetricRow(
+                                "\"${log.query}\" (${log.resultCount})",
+                                String.format(Locale.US, "%.1f ms", log.latencyMs)
                             )
                         }
                     }
                 }
             }
-        }
 
-        // 3. İndeksleme Araçları & Test Veri Seti
-        Card(
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-            )
-        ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Memory, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "İndeks Yönetimi ve Test Galerisi",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                FilledTonalButton(
-                    onClick = onScheduleWorkManager,
-                    modifier = Modifier.fillMaxWidth()
+            // 4. Test Galerisi
+            SettingsGroup(title = "TEST GALERİSİ") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Arka Plan İndeksleme Başlat (WorkManager)")
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
+                    DarkPillButton(
+                        text = "Demo Yükle",
                         onClick = onLoadDemoGallery,
-                        modifier = Modifier.weight(1f),
-                        enabled = !state.indexing.isRunning
-                    ) {
-                        Text("Demo Yükle")
-                    }
-                    OutlinedButton(
+                        enabled = !state.indexing.isRunning,
+                        modifier = Modifier.weight(1f)
+                    )
+                    DarkPillButton(
+                        text = "Demo Temizle",
                         onClick = onClearDemoGallery,
                         modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Demo Temizle")
-                    }
+                    )
                 }
             }
-        }
 
-        Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(16.dp))
+        }
     }
 }
 
 @Composable
-private fun MetricLine(label: String, value: String) {
+private fun SettingsGroup(
+    title: String,
+    content: @Composable () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = title,
+            color = GalleryTextSecondary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            letterSpacing = 0.5.sp,
+            modifier = Modifier.padding(start = 6.dp)
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(GalleryCard)
+        ) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SettingsMetricRow(label: String, value: String) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 3.dp),
-        horizontalArrangement = Arrangement.SpaceBetween
+            .padding(vertical = 11.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = GalleryTextSecondary,
+            fontSize = 13.sp,
+            modifier = Modifier.weight(1f)
         )
+        Spacer(Modifier.width(12.dp))
         Text(
             text = value,
-            style = MaterialTheme.typography.bodySmall,
-            fontWeight = FontWeight.SemiBold
+            color = GalleryTextPrimary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+private fun SelectablePill(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(18.dp))
+            .background(if (selected) GalleryTextPrimary else GalleryCardElevated)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 13.dp, vertical = 7.dp)
+    ) {
+        Text(
+            text = text,
+            color = if (selected) GalleryBlack else Color(0xFFE5E5EA),
+            fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+        )
+    }
+}
+
+@Composable
+private fun DarkPillButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    textColor: Color = GalleryTextPrimary,
+    enabled: Boolean = true
+) {
+    Box(
+        modifier = modifier
+            .height(42.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(GalleryCardElevated.copy(alpha = if (enabled) 1f else 0.45f))
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            color = textColor.copy(alpha = if (enabled) 1f else 0.5f),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium
         )
     }
 }

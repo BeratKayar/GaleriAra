@@ -1,55 +1,56 @@
 package com.ktu.galeriara.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
-private val DarkColors = darkColorScheme(
-    primary = Color(0xFF2DD4BF),
-    onPrimary = Color(0xFF042F2E),
-    primaryContainer = Color(0xFF115E59),
-    onPrimaryContainer = Color(0xFFCCFBF1),
-    secondary = Color(0xFFFBBF24),
-    onSecondary = Color(0xFF422006),
-    secondaryContainer = Color(0xFF78350F),
-    onSecondaryContainer = Color(0xFFFEF3C7),
-    background = Color(0xFF0B1120),
-    onBackground = Color(0xFFF1F5F9),
-    surface = Color(0xFF111827),
-    onSurface = Color(0xFFF1F5F9),
-    surfaceVariant = Color(0xFF1E293B),
-    onSurfaceVariant = Color(0xFF94A3B8),
-    outline = Color(0xFF334155)
-)
+// HyperOS / yerel OLED Galeri renk paleti — saf siyah arka plan, nötr koyu gri kartlar
+val GalleryBlack = Color(0xFF000000)
+val GalleryCard = Color(0xFF1C1C1E)
+val GalleryCardElevated = Color(0xFF262628)
+val GalleryPill = Color(0xFF242426)
+val GalleryHairline = Color(0xFF2C2C2E)
+val GalleryTextPrimary = Color(0xFFFFFFFF)
+val GalleryTextSecondary = Color(0xFF8E8E93)
+val GalleryAccentBlue = Color(0xFF0A84FF)
+val GalleryStatusRed = Color(0xFFFF453A)
+val GalleryStatusGreen = Color(0xFF30D158)
 
-private val LightColors = lightColorScheme(
-    primary = Color(0xFF0F766E),
-    onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFCCFBF1),
-    onPrimaryContainer = Color(0xFF042F2E),
-    secondary = Color(0xFFD97706),
-    onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFFEF3C7),
-    onSecondaryContainer = Color(0xFF451A03),
-    background = Color(0xFFF8FAFC),
-    onBackground = Color(0xFF0F172A),
-    surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF0F172A),
-    surfaceVariant = Color(0xFFE2E8F0),
-    onSurfaceVariant = Color(0xFF475569),
-    outline = Color(0xFFCBD5E1)
+private val NativeGalleryDarkColors = darkColorScheme(
+    primary = GalleryTextPrimary,
+    onPrimary = GalleryBlack,
+    primaryContainer = GalleryCardElevated,
+    onPrimaryContainer = GalleryTextPrimary,
+    secondary = GalleryAccentBlue,
+    onSecondary = GalleryTextPrimary,
+    secondaryContainer = GalleryCardElevated,
+    onSecondaryContainer = GalleryTextPrimary,
+    background = GalleryBlack,
+    onBackground = GalleryTextPrimary,
+    surface = GalleryBlack,
+    onSurface = GalleryTextPrimary,
+    surfaceVariant = GalleryCard,
+    onSurfaceVariant = GalleryTextSecondary,
+    surfaceContainerLowest = GalleryBlack,
+    surfaceContainerLow = Color(0xFF121214),
+    surfaceContainer = GalleryCard,
+    surfaceContainerHigh = GalleryCardElevated,
+    surfaceContainerHighest = Color(0xFF323236),
+    outline = GalleryHairline,
+    outlineVariant = Color(0xFF1F1F22),
+    error = GalleryStatusRed,
+    onError = GalleryTextPrimary,
+    errorContainer = Color(0xFF3A1616),
+    onErrorContainer = Color(0xFFFFB4AB)
 )
 
 @Composable
 fun GaleriAraTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit
 ) {
     MaterialTheme(
-        colorScheme = if (darkTheme) DarkColors else LightColors,
+        colorScheme = NativeGalleryDarkColors,
         content = content
     )
 }

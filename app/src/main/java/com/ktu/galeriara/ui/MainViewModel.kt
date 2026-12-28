@@ -32,6 +32,12 @@ data class SearchBenchmarkLog(
     val modeLabel: String
 )
 
+data class AlbumCardInfo(
+    val name: String,
+    val count: Int,
+    val coverUri: String?
+)
+
 enum class IndexLimitOption(val label: String, val maxCount: Int?) {
     RECENT_300("Son 300", 300),
     RECENT_1000("Son 1.000", 1000),
@@ -43,6 +49,9 @@ data class MainUiState(
     val allPhotosCount: Int = 0,
     val neuralIndexedCount: Int = 0,
     val results: List<SearchResult> = emptyList(),
+    val browsePhotos: List<PhotoHeader> = emptyList(),
+    val indexedAlbums: List<AlbumCardInfo> = emptyList(),
+    val browsingAlbum: String? = null,
     val lastLatencyMs: Double = 0.0,
     val activeEngineMode: SearchEngineMode = SearchEngineMode.TURKISH_PREINDEX,
     val indexing: IndexingProgress = IndexingProgress(),
@@ -56,7 +65,7 @@ data class MainUiState(
     val statusBanner: String? = null,
     val availableAlbums: List<GalleryAlbumInfo> = emptyList(),
     val selectedAlbum: String? = null,
-    val selectedLimit: IndexLimitOption = IndexLimitOption.RECENT_1000
+    val selectedLimit: IndexLimitOption = IndexLimitOption.ALL
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -89,10 +98,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             dao.observeHeaders().collect { headers ->
                 cachedHeaders = headers
                 val neuralCount = headers.count { it.indexedWithNeural }
+                val albums = buildAlbumCards(headers)
+                val activeBrowseAlbum = _uiState.value.browsingAlbum
+                val filteredBrowse = if (activeBrowseAlbum == null) {
+                    headers.take(1500)
+                } else {
+                    headers.filter { it.bucketName == activeBrowseAlbum }.take(1500)
+                }
                 _uiState.update {
                     it.copy(
                         allPhotosCount = headers.size,
                         neuralIndexedCount = neuralCount,
+                        browsePhotos = filteredBrowse,
+                        indexedAlbums = albums,
                         databaseSizeKb = readDbSizeKb(),
                         activeEngineMode = if (it.isNeuralModelReady && neuralCount > 0) {
                             SearchEngineMode.SIGLIP2_NEURAL
@@ -142,6 +160,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(selectedAlbum = album) }
     }
 
+    fun onOpenAlbum(album: String?) {
+        val filtered = if (album == null) {
+            cachedHeaders.take(1500)
+        } else {
+            cachedHeaders.filter { it.bucketName == album }.take(1500)
+        }
+        _uiState.update {
+            it.copy(
+                browsingAlbum = album,
+                browsePhotos = filtered
+            )
+        }
+    }
+
+    private fun buildAlbumCards(headers: List<PhotoHeader>): List<AlbumCardInfo> {
+        if (headers.isEmpty()) return emptyList()
+        val map = LinkedHashMap<String, Pair<Int, String>>()
+        for (h in headers) {
+            val name = h.bucketName.ifBlank { "Galeri" }
+            val prev = map[name]
+            if (prev == null) {
+                map[name] = 1 to h.contentUri
+            } else {
+                map[name] = (prev.first + 1) to prev.second
+            }
+        }
+        return map.entries
+            .map { (name, pair) -> AlbumCardInfo(name = name, count = pair.first, coverUri = pair.second) }
+            .sortedByDescending { it.count }
+    }
+
     fun onSelectLimit(limit: IndexLimitOption) {
         _uiState.update { it.copy(selectedLimit = limit) }
     }
@@ -166,6 +215,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissBanner() {
         _uiState.update { it.copy(statusBanner = null) }
+    }
+
+    fun removeSearchHistoryItem(query: String) {
+        _uiState.update { state ->
+            state.copy(benchmarkLogs = state.benchmarkLogs.filterNot { it.query == query })
+        }
+    }
+
+    fun clearSearchHistory() {
+        _uiState.update { it.copy(benchmarkLogs = emptyList()) }
     }
 
     private fun executeSearch(query: String, recordBenchmark: Boolean, debounceMs: Long) {
